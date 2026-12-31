@@ -7,6 +7,7 @@ import type { PageId } from './Sidebar'
 const pageLabelKeys: Record<PageId, TranslationKey> = {
   dashboard: 'nav.dashboard',
   designer: 'nav.designer',
+  converter: 'nav.converter',
   playground: 'nav.playground',
   simulator: 'nav.simulator',
   analyzer: 'nav.analyzer',

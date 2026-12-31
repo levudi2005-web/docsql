@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowLeftRight,
   BookOpen,
   Bot,
   ChevronDown,
@@ -17,7 +18,7 @@ import {
 import { useI18n, type TranslationKey } from '../i18n'
 import logoUrl from '../assets/logo.png'
 
-export type PageId = 'dashboard' | 'designer' | 'playground' | 'simulator' | 'analyzer' | 'docs'
+export type PageId = 'dashboard' | 'designer' | 'converter' | 'playground' | 'simulator' | 'analyzer' | 'docs'
 
 type NavItem = {
   id: PageId
@@ -32,6 +33,7 @@ const groups: Array<{ labelKey: TranslationKey; items: NavItem[] }> = [
     items: [
       { id: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard },
       { id: 'designer', labelKey: 'nav.designer', icon: Table2 },
+      { id: 'converter', labelKey: 'nav.converter', icon: ArrowLeftRight, isNew: true },
       { id: 'playground', labelKey: 'nav.playground', icon: TerminalSquare },
       { id: 'simulator', labelKey: 'nav.simulator', icon: Activity },
     ],

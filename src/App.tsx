@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import { AIAssistant } from './components/AIAssistant'
+import { ConverterPage } from './components/ConverterPage'
 import { Designer } from './components/Designer'
 import { Header } from './components/Header'
 import { Sidebar, type PageId } from './components/Sidebar'
@@ -60,14 +61,22 @@ function AppShell() {
           onOpenAssistant={() => setAssistantOpen(true)}
         />
         <main className="app-main">
-          {page === 'designer'
-            ? <Designer
-                detailOpen={detailOpen}
-                onToggleDetail={() => setDetailOpen((current) => !current)}
-                onToast={showToast}
-                onContextChange={setDatabaseContext}
-              />
-            : <WorkspacePage page={page} dark={settings.dark} onToast={showToast} query={sqlQuery} onQueryChange={setSqlQuery} />}
+          {page === 'designer' ? (
+            <Designer
+              detailOpen={detailOpen}
+              onToggleDetail={() => setDetailOpen((current) => !current)}
+              onToast={showToast}
+              onContextChange={setDatabaseContext}
+              onOpenConverter={() => setPage('converter')}
+            />
+          ) : page === 'converter' ? (
+            <ConverterPage
+              onToast={showToast}
+              onOpenDesigner={() => setPage('designer')}
+            />
+          ) : (
+            <WorkspacePage page={page} dark={settings.dark} onToast={showToast} query={sqlQuery} onQueryChange={setSqlQuery} />
+          )}
         </main>
       </div>
       <AIAssistant

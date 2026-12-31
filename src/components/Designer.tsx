@@ -2,17 +2,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
+  ConnectionLineType,
+  ConnectionMode,
   Controls,
+  MarkerType,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  reconnectEdge,
   useEdgesState,
   useNodesState,
   useReactFlow,
   useViewport,
+  type Connection,
+  type EdgeChangeset,
+  type Node as FlowNodeType,
+  type NodeChangeset,
   type NodeTypes,
+  type OnReconnect,
 } from '@xyflow/react'
 import {
+  AlertTriangle,
   ChevronDown,
   CircleHelp,
   Code2,
@@ -26,66 +36,203 @@ import {
   Minus,
   Plus,
   Redo2,
+  Save,
+  ShieldCheck,
   Sparkles,
   Undo2,
   X,
 } from 'lucide-react'
+import { ConceptNode } from './ConceptNode'
 import { DetailPanel } from './DetailPanel'
+import { EdgeActionsContext } from './edgeActions'
+import { diagramEdgeTypes } from './edgeTypes'
 import { TableNode } from './TableNode'
-import { useI18n } from '../i18n'
-import { initialEdges, initialNodes, type AssistantDatabaseContext, type RelationEdge, type TableNodeType } from '../types'
+import { useI18n, type TranslationKey } from '../i18n'
+import { applyDiagramToModel, buildViewDiagram, type ConceptNodeType, type ModelView } from '../model/bridge'
+import { DBMS_INFO, type DbmsId } from '../model/dbms'
+import { generateSql } from '../model/generator'
+import { parseHandleId, resolveColumnHandleId } from '../model/handles'
+import { layoutWithElk } from '../model/layout'
+import { normalizeParsedModel } from '../model/normalizer'
+import { detectDbms, parseSql } from '../model/parser'
+import {
+  addProjectVersion,
+  createProject,
+  getProjectCurrentVersion,
+  getProjectModel,
+  getStoreSnapshot,
+  setActiveProject,
+  updateProjectModel,
+  useConversionStore,
+} from '../model/projectStore'
+import type { UnifiedDatabaseModel } from '../model/types'
+import { validateSql } from '../model/validator'
+import type { AssistantDatabaseContext, RelationEdge, TableNodeType } from '../types'
 
-const nodeTypes: NodeTypes = { table: TableNode }
-const widths = [90, 455, 820]
-const heights = [70, 345]
+const nodeTypes: NodeTypes = { table: TableNode, concept: ConceptNode }
+const defaultEdgeOptions = { type: 'relation', markerEnd: { type: MarkerType.ArrowClosed } }
 const DIAGRAM_KEY = 'docsql.diagram'
-type DiagramSnapshot = { nodes: TableNodeType[]; edges: RelationEdge[]; selectedId: string }
-type StoredDiagram = { nodes: TableNodeType[]; edges: RelationEdge[] }
-
-function readStoredDiagram(): StoredDiagram | null {
-  try {
-    const raw = window.localStorage.getItem(DIAGRAM_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<StoredDiagram>
-    if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges) || parsed.nodes.length === 0) return null
-    return { nodes: parsed.nodes, edges: parsed.edges }
-  } catch {
-    return null
-  }
+const MODEL_VIEWS: ModelView[] = ['mcd', 'mld', 'mpd', 'erd', 'dfd']
+const VIEW_KEYS: Record<ModelView, { short: TranslationKey; full: TranslationKey }> = {
+  mcd: { short: 'model.view.mcd', full: 'model.view.mcdFull' },
+  mld: { short: 'model.view.mld', full: 'model.view.mldFull' },
+  mpd: { short: 'model.view.mpd', full: 'model.view.mpdFull' },
+  erd: { short: 'model.view.erd', full: 'model.view.erdFull' },
+  dfd: { short: 'model.view.dfd', full: 'model.view.dfdFull' },
 }
+
+type DiagramSnapshot = { nodes: TableNodeType[]; edges: RelationEdge[]; selectedId: string }
 
 type DesignerProps = {
   detailOpen: boolean
   onToggleDetail: () => void
   onToast: (message: string) => void
   onContextChange: (context: AssistantDatabaseContext) => void
+  onOpenConverter: () => void
 }
 
-export function Designer({ detailOpen, onToggleDetail, onToast, onContextChange }: DesignerProps) {
+export function Designer(props: DesignerProps) {
   return (
     <ReactFlowProvider>
-      <DesignerWorkspace detailOpen={detailOpen} onToggleDetail={onToggleDetail} onToast={onToast} onContextChange={onContextChange} />
+      <DesignerWorkspace {...props} />
     </ReactFlowProvider>
   )
 }
 
-function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChange }: DesignerProps) {
+function isEditableView(view: ModelView): boolean {
+  return view === 'mpd' || view === 'erd'
+}
+
+type RelationEnds = { sourceId: string; targetId: string; sourceColumn?: string; targetColumn?: string }
+
+/** A relationship always runs from the referenced table (PK side) to the referencing table (FK side). */
+function normalizeRelation(connection: Connection): RelationEnds {
+  const from = parseHandleId(connection.sourceHandle)
+  const to = parseHandleId(connection.targetHandle)
+  const reversed = from?.side === 'target' && to?.side === 'source'
+  return {
+    sourceId: reversed ? connection.target : connection.source,
+    targetId: reversed ? connection.source : connection.target,
+    sourceColumn: reversed ? to?.column : from?.column,
+    targetColumn: reversed ? from?.column : to?.column,
+  }
+}
+
+function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChange, onOpenConverter }: DesignerProps) {
   const { t } = useI18n()
-  const [initialDiagram] = useState(readStoredDiagram)
-  const [nodes, setNodes, onNodesChange] = useNodesState<TableNodeType>(initialDiagram?.nodes ?? initialNodes)
-  const [edges, setEdges, onEdgesChange] = useEdgesState<RelationEdge>(initialDiagram?.edges ?? initialEdges)
+  const [boot] = useState(() => {
+    const store = getStoreSnapshot()
+    const project = store.projects.find((item) => item.id === store.activeProjectId) ?? store.projects[0]
+    const model = getProjectModel(project)
+    const diagram = buildViewDiagram(model, 'mpd')
+    return {
+      key: `${project.id}:${project.currentVersionId}`,
+      projectId: project.id,
+      diagram,
+    }
+  })
+  const store = useConversionStore()
+  const activeProject = store.projects.find((project) => project.id === store.activeProjectId) ?? store.projects[0]
+  const currentVersion = getProjectCurrentVersion(activeProject)
+  const loadKey = `${activeProject.id}:${activeProject.currentVersionId}`
+  const storedModel = useMemo(() => getProjectModel(activeProject), [activeProject])
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<TableNodeType>(boot.diagram.nodes as TableNodeType[])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<RelationEdge>(boot.diagram.edges)
   const [past, setPast] = useState<DiagramSnapshot[]>([])
   const [future, setFuture] = useState<DiagramSnapshot[]>([])
-  const [selectedId, setSelectedId] = useState('users')
+  const [selectedId, setSelectedId] = useState(boot.diagram.nodes[0]?.id ?? '')
+  const [view, setView] = useState<ModelView>('mpd')
   const [showSql, setShowSql] = useState(false)
   const [relationshipOpen, setRelationshipOpen] = useState(false)
   const [relationshipTarget, setRelationshipTarget] = useState('')
   const [relationshipCardinality, setRelationshipCardinality] = useState('1:N')
   const importRef = useRef<HTMLInputElement>(null)
-  const selectedTable = nodes.find((node) => node.id === selectedId)
+  const loadedKeyRef = useRef(boot.key)
+  const dirtyRef = useRef(false)
+  const pendingRef = useRef<{ projectId: string; dbms: DbmsId; nodes: TableNodeType[]; edges: RelationEdge[] } | null>(null)
+  const editable = isEditableView(view)
+  const dbms = activeProject.dbms
+  const selectedTable = editable ? nodes.find((node) => node.id === selectedId) : undefined
   const { zoomIn, zoomOut, fitView } = useReactFlow()
   const { zoom: zoomFactor } = useViewport()
   const zoom = Math.round(zoomFactor * 100)
+
+  const liveModel = useMemo(
+    () => applyDiagramToModel(storedModel, nodes, edges, dbms),
+    [storedModel, nodes, edges, dbms],
+  )
+  const generatedSql = useMemo(() => generateSql(liveModel, dbms), [liveModel, dbms])
+  const derivedDiagram = useMemo(
+    () => (editable ? null : buildViewDiagram(liveModel, view)),
+    [editable, liveModel, view],
+  )
+  type FlowNode = TableNodeType | ConceptNodeType
+  const flowNodes: FlowNode[] = editable ? nodes : (derivedDiagram?.nodes ?? [])
+  const flowEdges: RelationEdge[] = editable ? edges : (derivedDiagram?.edges ?? [])
+
+  const flushPending = useCallback(() => {
+    if (!dirtyRef.current) return
+    const pending = pendingRef.current
+    dirtyRef.current = false
+    pendingRef.current = null
+    if (!pending) return
+    const storedProject = getStoreSnapshot().projects.find((project) => project.id === pending.projectId)
+    if (!storedProject) return
+    const nextModel = applyDiagramToModel(getProjectModel(storedProject), pending.nodes, pending.edges, pending.dbms)
+    updateProjectModel(pending.projectId, nextModel)
+    try {
+      window.localStorage.setItem(DIAGRAM_KEY, JSON.stringify({ nodes: pending.nodes, edges: pending.edges }))
+    } catch {
+      // storage unavailable; the store still keeps the model in memory
+    }
+  }, [])
+
+  useEffect(() => {
+    if (loadedKeyRef.current === loadKey) return
+    // Persist any pending edits against the project/version that was being edited before switching.
+    flushPending()
+    loadedKeyRef.current = loadKey
+    dirtyRef.current = false
+    pendingRef.current = null
+    const diagram = buildViewDiagram(getProjectModel(activeProject), 'mpd')
+    setNodes(diagram.nodes as TableNodeType[])
+    setEdges(diagram.edges)
+    setSelectedId(diagram.nodes[0]?.id ?? '')
+    setPast([])
+    setFuture([])
+    setRelationshipOpen(false)
+    setView('mpd')
+  }, [activeProject, flushPending, loadKey, setEdges, setNodes])
+
+  useEffect(() => {
+    if (!dirtyRef.current) return
+    pendingRef.current = { projectId: activeProject.id, dbms, nodes, edges }
+    const timer = window.setTimeout(() => {
+      flushPending()
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [nodes, edges, activeProject.id, dbms, flushPending])
+
+  useEffect(() => () => flushPending(), [flushPending])
+
+  const markDirty = useCallback(() => {
+    dirtyRef.current = true
+  }, [])
+
+  const handleNodesChange = useCallback((changes: NodeChangeset<FlowNode>) => {
+    if (changes.toArray().some((change) => change.type === 'position' || change.type === 'remove' || change.type === 'add')) {
+      dirtyRef.current = true
+    }
+    onNodesChange(changes as unknown as NodeChangeset<TableNodeType>)
+  }, [onNodesChange])
+
+  const handleEdgesChange = useCallback((changes: EdgeChangeset<RelationEdge>) => {
+    if (changes.toArray().some((change) => change.type === 'remove' || change.type === 'add')) {
+      dirtyRef.current = true
+    }
+    onEdgesChange(changes)
+  }, [onEdgesChange])
 
   const openSqlPreview = useCallback(() => setShowSql(true), [])
   const saveHistory = useCallback(() => {
@@ -96,6 +243,7 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
   const undo = useCallback(() => {
     const previous = past[past.length - 1]
     if (!previous) return
+    dirtyRef.current = true
     setFuture((current) => [...current, { nodes, edges, selectedId }])
     setPast((current) => current.slice(0, -1))
     setNodes(previous.nodes)
@@ -106,6 +254,7 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
   const redo = useCallback(() => {
     const next = future[future.length - 1]
     if (!next) return
+    dirtyRef.current = true
     setPast((current) => [...current, { nodes, edges, selectedId }])
     setFuture((current) => current.slice(0, -1))
     setNodes(next.nodes)
@@ -114,9 +263,11 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
   }, [edges, future, nodes, selectedId, setEdges, setNodes])
 
   const addTable = useCallback(() => {
+    if (!editable) return
     saveHistory()
+    markDirty()
     const count = nodes.filter((node) => node.id.startsWith('new_table')).length + 1
-    const id = `new_table_${count}`
+    const id = `new_table_${Date.now()}_${count}`
     const newNode: TableNodeType = {
       id,
       type: 'table',
@@ -133,20 +284,22 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     setNodes((current) => [...current, newNode])
     setSelectedId(id)
     onToast(t('toast.tableAdded', { name: newNode.data.name }))
-  }, [nodes, onToast, saveHistory, setNodes, t])
+  }, [editable, markDirty, nodes, onToast, saveHistory, setNodes, t])
 
   const addColumn = useCallback(() => {
-    if (!selectedId) return
+    if (!selectedId || !editable) return
     saveHistory()
+    markDirty()
     setNodes((current) =>
       current.map((node) => node.id === selectedId
         ? { ...node, data: { ...node.data, columns: [...node.data.columns, { name: `column_${node.data.columns.length}`, type: 'VARCHAR(255)', nullable: true }] } }
         : node),
     )
     onToast(t('toast.columnAdded'))
-  }, [onToast, saveHistory, selectedId, setNodes, t])
+  }, [editable, markDirty, onToast, saveHistory, selectedId, setNodes, t])
 
   const requestRelationship = useCallback(() => {
+    if (!editable) return
     if (!selectedId) {
       onToast(t('toast.selectTableFirst'))
       return
@@ -163,7 +316,7 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     setRelationshipTarget(target.id)
     setRelationshipCardinality('1:N')
     setRelationshipOpen(true)
-  }, [edges, nodes, onToast, selectedId, t])
+  }, [editable, edges, nodes, onToast, selectedId, t])
 
   const addRelationship = useCallback(() => {
     const target = nodes.find((node) => node.id === relationshipTarget)
@@ -179,193 +332,371 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
       return
     }
     saveHistory()
+    markDirty()
     const id = `${selectedId}-${target.id}-${Date.now()}`
     setEdges((current) => [...current, {
       id,
       source: selectedId,
       target: target.id,
+      sourceHandle: resolveColumnHandleId(nodes, selectedId, 'source'),
+      targetHandle: resolveColumnHandleId(nodes, target.id, 'target'),
       label: relationshipCardinality,
-      type: 'smoothstep',
+      type: 'relation',
     }])
     setRelationshipOpen(false)
-    onToast(t('toast.relAdded', { source: selectedId, target: target.id }))
-  }, [edges, nodes, onToast, relationshipCardinality, relationshipTarget, saveHistory, selectedId, setEdges, t])
+    onToast(t('toast.relAdded', {
+      source: nodes.find((node) => node.id === selectedId)?.data.name ?? selectedId,
+      target: target.data.name,
+    }))
+  }, [edges, markDirty, nodes, onToast, relationshipCardinality, relationshipTarget, saveHistory, selectedId, setEdges, t])
+
+  const tableName = useCallback(
+    (id: string) => nodes.find((node) => node.id === id)?.data.name ?? id,
+    [nodes],
+  )
+
+  /** Flag the column a relationship lands on as a foreign key so the model and the diagram agree. */
+  const markForeignKeyColumn = useCallback((tableId: string, columnName?: string) => {
+    if (!columnName) return
+    setNodes((current) => current.map((node) => {
+      if (node.id !== tableId) return node
+      const target = node.data.columns.find((column) => column.name === columnName)
+      if (!target || target.key) return node
+      return {
+        ...node,
+        data: {
+          ...node.data,
+          columns: node.data.columns.map((column) => (column === target ? { ...column, key: 'FK' as const } : column)),
+        },
+      }
+    }))
+  }, [setNodes])
+
+  const resolveRelationHandles = useCallback((connection: Connection) => {
+    const ends = normalizeRelation(connection)
+    if (!ends.sourceId || !ends.targetId) return null
+    return {
+      ...ends,
+      sourceHandle: resolveColumnHandleId(nodes, ends.sourceId, 'source', ends.sourceColumn) ?? null,
+      targetHandle: resolveColumnHandleId(nodes, ends.targetId, 'target', ends.targetColumn) ?? null,
+    }
+  }, [nodes])
+
+  const isDuplicateRelation = useCallback((edge: RelationEdge, ends: RelationEnds) => (
+    edge.source === ends.sourceId && edge.target === ends.targetId
+  ) || (
+    edge.source === ends.targetId && edge.target === ends.sourceId
+  ), [])
+
+  /** Drag a handle from one table onto another to create a relationship. */
+  const connectTables = useCallback((connection: Connection) => {
+    if (!editable) return
+    const ends = resolveRelationHandles(connection)
+    if (!ends || ends.sourceId === ends.targetId) {
+      onToast(t('toast.chooseDifferent'))
+      return
+    }
+    if (edges.some((edge) => isDuplicateRelation(edge, ends))) {
+      onToast(t('toast.alreadyConnected'))
+      return
+    }
+    saveHistory()
+    markDirty()
+    setEdges((current) => [...current, {
+      id: `${ends.sourceId}-${ends.targetId}-${Date.now()}`,
+      source: ends.sourceId,
+      target: ends.targetId,
+      sourceHandle: ends.sourceHandle ?? undefined,
+      targetHandle: ends.targetHandle ?? undefined,
+      label: '1:N',
+      type: 'relation',
+    }])
+    markForeignKeyColumn(ends.targetId, parseHandleId(ends.targetHandle)?.column)
+    onToast(t('toast.relAdded', { source: tableName(ends.sourceId), target: tableName(ends.targetId) }))
+  }, [editable, edges, isDuplicateRelation, markDirty, markForeignKeyColumn, onToast, resolveRelationHandles, saveHistory, setEdges, t, tableName])
+
+  const reconnectRelation = useCallback<OnReconnect<RelationEdge>>((oldEdge, connection) => {
+    if (!editable) return
+    const ends = resolveRelationHandles(connection)
+    if (!ends || ends.sourceId === ends.targetId) {
+      onToast(t('toast.chooseDifferent'))
+      return
+    }
+    if (edges.some((edge) => edge.id !== oldEdge.id && isDuplicateRelation(edge, ends))) {
+      onToast(t('toast.alreadyConnected'))
+      return
+    }
+    saveHistory()
+    markDirty()
+    setEdges((current) => reconnectEdge(oldEdge, {
+      source: ends.sourceId,
+      target: ends.targetId,
+      sourceHandle: ends.sourceHandle ?? null,
+      targetHandle: ends.targetHandle ?? null,
+    }, current))
+    markForeignKeyColumn(ends.targetId, parseHandleId(ends.targetHandle)?.column)
+  }, [editable, edges, isDuplicateRelation, markDirty, markForeignKeyColumn, onToast, resolveRelationHandles, saveHistory, setEdges, t])
+
+  const deleteEdge = useCallback((edgeId: string) => {
+    if (!editable) return
+    saveHistory()
+    markDirty()
+    setEdges((current) => current.filter((edge) => edge.id !== edgeId))
+    onToast(t('toast.relRemoved'))
+  }, [editable, markDirty, onToast, saveHistory, setEdges, t])
+
+  const edgeActions = useMemo(() => (editable ? { onDelete: deleteEdge } : {}), [deleteEdge, editable])
 
   const importSql = useCallback(async (file?: File) => {
     if (!file) return
     try {
       const sql = await file.text()
-      const statements = [...sql.matchAll(/CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["`]?([a-zA-Z0-9_]+)["`]?\s*\(([\s\S]*?)\)\s*;/gi)]
-      if (statements.length === 0) {
-        onToast(t('toast.noCreateTable'))
+      const parsedDbms = detectDbms(sql)
+      const parsed = parseSql(sql, parsedDbms)
+      if (parsed.model.tables.length === 0) {
+        onToast(t('dz.importEmpty'))
         return
       }
-      const imported: TableNodeType[] = statements.map((statement, index) => {
-        const name = statement[1]
-        const columns = splitSqlDefinitions(statement[2])
-          .map((definition) => {
-            const column = definition.trim().match(/^["`]?([a-zA-Z0-9_]+)["`]?\s+([a-zA-Z]+(?:\s*\([^)]*\))?)/)
-            if (!column || /^(PRIMARY|FOREIGN|CONSTRAINT|UNIQUE|KEY|INDEX|CHECK)$/i.test(column[1])) return undefined
-            return {
-              name: column[1],
-              type: column[2].replace(/\s+/g, '').toUpperCase(),
-              key: /\bPRIMARY\s+KEY\b/i.test(definition) ? 'PK' as const : /\bREFERENCES\b/i.test(definition) ? 'FK' as const : undefined,
-              unique: /\bUNIQUE\b/i.test(definition),
-              nullable: /\bNOT\s+NULL\b/i.test(definition) ? false : undefined,
-            }
-          })
-          .filter((column) => column !== undefined)
-        return {
-        id: `import_${name}_${Date.now()}_${index}`,
-        type: 'table',
-        position: { x: 130 + (index % 3) * 330, y: 120 + Math.floor(index / 3) * 300 },
-        data: {
-          name,
-          description: 'Imported from SQL file.',
-          columns: columns.length ? columns : [{ name: 'id', type: 'INT', key: 'PK' }],
-        },
-        }
+      const model = normalizeParsedModel(parsed.model)
+      const name = file.name.replace(/\.sql$/i, '') || `Imported ${DBMS_INFO[parsedDbms].label}`
+      const { project } = createProject({
+        name,
+        dbms: parsedDbms,
+        model,
+        origin: 'import',
+        label: `Imported from ${file.name}`,
+        note: parsed.warnings.length ? parsed.warnings.join(' ') : undefined,
       })
-      saveHistory()
-      setNodes((current) => [...current, ...imported])
-      setSelectedId(imported[0].id)
-      onToast(t('toast.imported', { count: imported.length, file: file.name }))
+      onToast(t('dz.importedProject', { name: project.name, count: model.tables.length }))
     } catch (error) {
-      onToast(error instanceof Error ? `${t('toast.couldNotRead')}: ${error.message}` : t('toast.couldNotRead'))
+      onToast(t('dz.importFailed', { message: error instanceof Error ? error.message : String(error) }))
     }
-  }, [onToast, saveHistory, setNodes, t])
+  }, [onToast, t])
 
-  const generateSql = useCallback(() => {
-    const sql = buildSql(nodes, edges)
-    const blob = new Blob([sql], { type: 'text/sql;charset=utf-8' })
+  const downloadSql = useCallback(() => {
+    const blob = new Blob([generatedSql], { type: 'text/sql;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = 'e-commerce-database.sql'
+    link.download = `${activeProject.name.replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'database'}.sql`
     link.click()
     URL.revokeObjectURL(url)
     onToast(t('toast.sqlDownloaded'))
-  }, [edges, nodes, onToast, t])
+  }, [activeProject.name, generatedSql, onToast, t])
 
   const autoLayout = useCallback(() => {
+    if (!editable) return
     saveHistory()
-    setNodes((current) => current.map((node, index) => ({
-      ...node,
-      position: { x: widths[index % 3], y: heights[Math.floor(index / 3) % 2] + Math.floor(index / 6) * 285 },
-    })))
-    window.setTimeout(() => fitView({ padding: 0.2, duration: 250 }), 30)
-  }, [fitView, saveHistory, setNodes])
+    markDirty()
+    void (async () => {
+      const laidOut = await layoutWithElk(nodes, edges, 'RIGHT')
+      setNodes(laidOut)
+      window.setTimeout(() => fitView({ padding: 0.2, duration: 250 }), 30)
+    })()
+  }, [editable, edges, fitView, markDirty, nodes, saveHistory, setNodes])
+
+  const saveVersion = useCallback(() => {
+    const result = addProjectVersion(activeProject.id, liveModel, {
+      label: `Snapshot ${currentVersion.number + 1}`,
+      note: 'Saved from Database Designer.',
+    })
+    if (result) onToast(`${t('dz.versionSaved')} · v${result.version.number}`)
+  }, [activeProject.id, currentVersion.number, liveModel, onToast, t])
 
   const runAnalysis = useCallback(() => {
     onToast(t('toast.analysisDone', { tables: nodes.length, relations: edges.length }))
   }, [edges.length, nodes.length, onToast, t])
 
-  const onNodeClick = useCallback((_: React.MouseEvent, node: TableNodeType) => {
+  const onNodeClick = useCallback((_: React.MouseEvent, node: FlowNodeType) => {
+    if (!editable) return
     setSelectedId(node.id)
     setNodes((current) => current.map((item) => ({ ...item, selected: item.id === node.id })))
-  }, [setNodes])
+  }, [editable, setNodes])
 
   const onPaneClick = useCallback(() => {
+    if (!editable) return
     setSelectedId('')
     setNodes((current) => current.map((item) => ({ ...item, selected: false })))
-  }, [setNodes])
+  }, [editable, setNodes])
 
   const summary = useMemo(
-    () => t('dz.summary', { tables: nodes.length, relations: edges.length }),
-    [edges.length, nodes.length, t],
+    () => t('dz.summary', { tables: liveModel.tables.length, relations: liveModel.tables.reduce((sum, table) => sum + table.foreignKeys.length, 0) }),
+    [liveModel, t],
   )
-  const onNodeDragStart = useCallback(() => saveHistory(), [saveHistory])
+  const onNodeDragStart = useCallback(() => {
+    if (editable) saveHistory()
+  }, [editable, saveHistory])
 
   useEffect(() => {
+    const fkColumns = new Set(liveModel.tables.flatMap((table) => table.foreignKeys.flatMap((fk) => fk.columns.map((name) => name.toLowerCase()))))
     onContextChange({
-      projectName: 'E-commerce Database',
-      dialect: 'MySQL',
-      tables: nodes.map((node) => ({
-        id: node.id,
-        name: node.data.name,
-        columns: node.data.columns.map((column) => ({ ...column })),
+      projectName: activeProject.name,
+      dialect: DBMS_INFO[dbms].label,
+      tables: liveModel.tables.map((table) => ({
+        id: table.id,
+        name: table.name,
+        columns: table.columns.map((column) => ({
+          name: column.name,
+          type: column.dataType,
+          key: column.primaryKey || table.primaryKey.some((pk) => pk.toLowerCase() === column.name.toLowerCase())
+            ? 'PK'
+            : fkColumns.has(column.name.toLowerCase())
+              ? 'FK'
+              : undefined,
+          unique: column.unique,
+          nullable: column.nullable,
+        })),
       })),
-      relationships: edges.map((edge) => ({
-        id: edge.id,
-        sourceTable: edge.source,
-        targetTable: edge.target,
-        cardinality: typeof edge.label === 'string' ? edge.label : '1:N',
+      relationships: liveModel.tables.flatMap((table) => table.foreignKeys.map((fk) => {
+        const association = liveModel.conceptual.associations.find((item) => item.id === `assoc_${fk.id}`)
+        return {
+          id: fk.id,
+          sourceTable: fk.refTable,
+          targetTable: table.name,
+          cardinality: association?.cardinality ?? '1:N',
+        }
       })),
-      sqlSchema: buildSql(nodes, edges),
+      sqlSchema: generatedSql,
     })
-  }, [edges, nodes, onContextChange])
+  }, [activeProject.name, dbms, generatedSql, liveModel, onContextChange])
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(DIAGRAM_KEY, JSON.stringify({ nodes, edges }))
-      } catch {
-        // storage unavailable; the diagram stays in memory only
-      }
-    }, 400)
-    return () => window.clearTimeout(timer)
-  }, [edges, nodes])
+  const unsupportedCount = storedModel.metadata.unsupported?.length ?? 0
 
   return (
-    <div className={`designer-page ${detailOpen ? '' : 'designer-no-detail'}`}>
+    <div className={`designer-page ${detailOpen && editable ? '' : 'designer-no-detail'}`}>
       <div className="page-heading">
         <div className="page-heading-main">
-          <div className="page-title-line"><h1>{t('dz.title')}</h1><span className="compat-badge"><span /> {t('dz.compat')}</span></div>
-          <div className="project-line"><span className="project-dot" /> E-commerce Database <ChevronDown size={14} /><span className="project-divider" /> <span className="project-updated">{t('dz.lastEdited')}</span></div>
+          <div className="page-title-line">
+            <h1>{t('dz.title')}</h1>
+            <span className="compat-badge"><span /> {DBMS_INFO[dbms].label}</span>
+          </div>
+          <div className="project-line">
+            <span className="project-dot" />
+            <div className="select-wrap compact-select project-select">
+              <Database size={14} />
+              <select
+                value={activeProject.id}
+                aria-label={t('dz.project')}
+                onChange={(event) => setActiveProject(event.target.value)}
+              >
+                {store.projects.map((project) => (
+                  <option key={project.id} value={project.id}>{project.name}</option>
+                ))}
+              </select>
+              <ChevronDown size={13} />
+            </div>
+            <span className="version-pill">{t('dz.version')} v{currentVersion.number}</span>
+            {activeProject.sourceProjectId && (
+              <span className="lineage-pill">
+                {t('conv.versionOrigin', { source: store.projects.find((project) => project.id === activeProject.sourceProjectId)?.name ?? '—' })}
+              </span>
+            )}
+            {unsupportedCount > 0 && (
+              <span className="unsupported-pill"><AlertTriangle size={12} /> {t('dz.unsupportedCount', { count: unsupportedCount })}</span>
+            )}
+          </div>
         </div>
         <div className="page-heading-actions">
           <button type="button" className="button button-secondary" onClick={() => importRef.current?.click()}><FileUp size={15} /> {t('dz.importSql')}</button>
           <input ref={importRef} className="visually-hidden" type="file" accept=".sql,text/plain" onChange={(event) => { void importSql(event.target.files?.[0]); event.currentTarget.value = '' }} />
+          <button type="button" className="button button-secondary" onClick={saveVersion}><Save size={15} /> {t('dz.saveVersion')}</button>
           <button type="button" className="button button-secondary" onClick={openSqlPreview}><Code2 size={15} /> {t('dz.generateSql')}</button>
+          <button type="button" className="button button-secondary" onClick={onOpenConverter}><Sparkles size={15} /> {t('dz.openConverter')}</button>
           <button type="button" className="button button-primary" onClick={runAnalysis}><Sparkles size={15} /> {t('dz.runAnalysis')}</button>
         </div>
       </div>
 
-      <div className="designer-toolbar">
+      <div className="designer-toolbar designer-toolbar-models">
+        <div className="view-tabs" role="tablist" aria-label={t('dz.modelInfo')}>
+          {MODEL_VIEWS.map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={view === item}
+              className={`view-tab ${view === item ? 'view-tab-active' : ''}`}
+              title={t(VIEW_KEYS[item].full)}
+              onClick={() => setView(item)}
+            >
+              {t(VIEW_KEYS[item].short)}
+            </button>
+          ))}
+        </div>
+        {!editable && <span className="readonly-pill">{t('model.view.readOnly')} · {t(VIEW_KEYS[view].full)}</span>}
+        <span className="toolbar-divider" />
         <div className="toolbar-group zoom-group">
           <button type="button" className="tool-button" title={t('dz.zoomOut')} aria-label={t('dz.zoomOut')} onClick={() => zoomOut()}><Minus size={15} /></button>
           <button type="button" className="zoom-value" onClick={() => fitView({ padding: 0.2 })}>{zoom}%</button>
           <button type="button" className="tool-button" title={t('dz.zoomIn')} aria-label={t('dz.zoomIn')} onClick={() => zoomIn()}><Plus size={15} /></button>
         </div>
         <span className="toolbar-divider" />
-        <button type="button" className="tool-action" onClick={autoLayout}><LayoutGrid size={15} /> {t('dz.autoLayout')}</button>
+        <button type="button" className="tool-action" disabled={!editable} onClick={autoLayout}><LayoutGrid size={15} /> {t('dz.autoLayout')}</button>
         <span className="toolbar-divider" />
-        <button type="button" className="tool-action" onClick={addTable}><Plus size={15} /> {t('dz.addTable')}</button>
-        <button type="button" className="tool-action" onClick={requestRelationship}><GitBranch size={15} /> {t('dz.addRelationship')}</button>
+        <button type="button" className="tool-action" disabled={!editable} onClick={addTable}><Plus size={15} /> {t('dz.addTable')}</button>
+        <button type="button" className="tool-action" disabled={!editable} onClick={requestRelationship}><GitBranch size={15} /> {t('dz.addRelationship')}</button>
         <div className="toolbar-spacer" />
-        <button type="button" className="tool-button history-disabled" title={t('dz.undo')} aria-label={t('dz.undo')} disabled={past.length === 0} onClick={undo}><Undo2 size={15} /></button>
-        <button type="button" className="tool-button history-disabled" title={t('dz.redo')} aria-label={t('dz.redo')} disabled={future.length === 0} onClick={redo}><Redo2 size={15} /></button>
+        <button type="button" className="tool-button history-disabled" title={t('dz.undo')} aria-label={t('dz.undo')} disabled={!editable || past.length === 0} onClick={undo}><Undo2 size={15} /></button>
+        <button type="button" className="tool-button history-disabled" title={t('dz.redo')} aria-label={t('dz.redo')} disabled={!editable || future.length === 0} onClick={redo}><Redo2 size={15} /></button>
         <span className="toolbar-divider toolbar-end-divider" />
         <button type="button" className="tool-button" onClick={onToggleDetail} title={detailOpen ? t('dz.hideDetails') : t('dz.showDetails')} aria-label={detailOpen ? t('dz.hideDetails') : t('dz.showDetails')}>{detailOpen ? <X size={15} /> : <Eye size={15} />}</button>
       </div>
 
       <div className="workspace-grid">
         <section className="canvas-shell" aria-label={t('dz.canvasAria')}>
-          <div className="canvas-label"><span className="canvas-indicator" /> {t('dz.diagram')} <span className="canvas-summary">{summary}</span></div>
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodeClick={onNodeClick}
-            onPaneClick={onPaneClick}
-            onNodeDragStart={onNodeDragStart}
-            fitView
-            fitViewOptions={{ padding: 0.2 }}
-            minZoom={0.25}
-            maxZoom={1.6}
-            defaultEdgeOptions={{ type: 'smoothstep' }}
-          >
-            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-            <Controls showInteractive={false} position="bottom-left" />
-            <MiniMap position="bottom-right" pannable zoomable />
-          </ReactFlow>
-          <div className="canvas-help"><CircleHelp size={13} /> {t('dz.hintDrag')} <span>·</span> {t('dz.hintZoom')}</div>
+          <div className="canvas-label">
+            <span className="canvas-indicator" /> {t('dz.diagram')} · {t(VIEW_KEYS[view].short)}
+            <span className="canvas-summary">{summary}</span>
+            {!editable && <span className="canvas-readonly">{t('model.view.readOnly')}</span>}
+          </div>
+          <EdgeActionsContext.Provider value={edgeActions}>
+            <ReactFlow<FlowNode, RelationEdge>
+              key={`${activeProject.id}:${activeProject.currentVersionId}:${view}`}
+              nodes={flowNodes}
+              edges={flowEdges}
+              nodeTypes={nodeTypes}
+              edgeTypes={diagramEdgeTypes}
+              onNodesChange={editable ? handleNodesChange : undefined}
+              onEdgesChange={editable ? handleEdgesChange : undefined}
+              onConnect={editable ? connectTables : undefined}
+              onReconnect={editable ? reconnectRelation : undefined}
+              onNodeClick={onNodeClick}
+              onPaneClick={onPaneClick}
+              onNodeDragStart={onNodeDragStart}
+              nodesDraggable={editable}
+              nodesConnectable={editable}
+              edgesReconnectable={editable}
+              elementsSelectable={editable}
+              connectionMode={ConnectionMode.Loose}
+              connectionLineType={ConnectionLineType.SmoothStep}
+              deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
+              fitView
+              fitViewOptions={{ padding: 0.2 }}
+              minZoom={0.2}
+              maxZoom={1.6}
+              defaultEdgeOptions={defaultEdgeOptions}
+            >
+              <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+              <Controls showInteractive={false} position="bottom-left" />
+              {editable && <MiniMap position="bottom-right" pannable zoomable />}
+            </ReactFlow>
+          </EdgeActionsContext.Provider>
+          <div className="canvas-help">
+            <CircleHelp size={13} /> {editable ? <>{t('dz.hintDrag')} <span>·</span> {t('dz.hintConnect')} <span>·</span> {t('dz.hintZoom')}</> : t('model.view.readOnlyHint', { view: t(VIEW_KEYS[view].short) })}
+          </div>
         </section>
-        {detailOpen && <DetailPanel table={selectedTable} edges={edges} onClose={onToggleDetail} onAddColumn={addColumn} onAddRelationship={requestRelationship} />}
+        {detailOpen && editable && <DetailPanel table={selectedTable} edges={edges} onClose={onToggleDetail} onAddColumn={addColumn} onAddRelationship={requestRelationship} />}
       </div>
-      {showSql && <SqlPreview nodes={nodes} edges={edges} onClose={() => setShowSql(false)} onDownload={generateSql} onToast={onToast} />}
+      {showSql && (
+        <SqlPreview
+          sql={generatedSql}
+          fileName={`${activeProject.name.replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'database'}.sql`}
+          dbms={dbms}
+          model={liveModel}
+          onClose={() => setShowSql(false)}
+          onDownload={downloadSql}
+          onToast={onToast}
+        />
+      )}
       {relationshipOpen && <RelationshipModal
         nodes={nodes}
         edges={edges}
@@ -415,9 +746,17 @@ function RelationshipModal({ nodes, edges, sourceId, targetId, cardinality, onTa
   )
 }
 
-function SqlPreview({ nodes, edges, onClose, onDownload, onToast }: { nodes: TableNodeType[]; edges: RelationEdge[]; onClose: () => void; onDownload: () => void; onToast: (message: string) => void }) {
+function SqlPreview({ sql, fileName, dbms, model, onClose, onDownload, onToast }: {
+  sql: string
+  fileName: string
+  dbms: UnifiedDatabaseModel['dbms']
+  model: UnifiedDatabaseModel
+  onClose: () => void
+  onDownload: () => void
+  onToast: (message: string) => void
+}) {
   const { t } = useI18n()
-  const sql = buildSql(nodes, edges)
+  const validation = useMemo(() => validateSql(sql, dbms, model), [sql, dbms, model])
   const copySql = async () => {
     try {
       if (!navigator.clipboard) throw new Error(t('toast.clipboardUnavailable'))
@@ -434,44 +773,22 @@ function SqlPreview({ nodes, edges, onClose, onDownload, onToast }: { nodes: Tab
           <div><span className="eyebrow">{t('dz.sqlEyebrow')}</span><h2 id="sql-preview-title">{t('dz.sqlTitle')}</h2></div>
           <button type="button" className="icon-button" onClick={onClose} aria-label={t('dz.closePreview')}><X size={17} /></button>
         </div>
-        <div className="sql-filebar"><span><Code2 size={14} /> e-commerce-database.sql</span><button type="button" className="text-button" onClick={() => { void copySql() }}><Copy size={13} /> {t('dz.copy')}</button></div>
+        <div className="sql-filebar">
+          <span><Code2 size={14} /> {fileName}</span>
+          <span className={`validation-pill ${validation.valid ? 'validation-pill-ok' : 'validation-pill-error'}`}>
+            {validation.valid ? <ShieldCheck size={13} /> : <AlertTriangle size={13} />}
+            {validation.valid ? t('conv.validationValid') : t('conv.validationInvalid')}
+          </span>
+          <button type="button" className="text-button" onClick={() => { void copySql() }}><Copy size={13} /> {t('dz.copy')}</button>
+        </div>
         <pre className="sql-preview-code"><code>{sql}</code></pre>
+        {!validation.valid && (
+          <div className="sql-validation-errors">
+            {validation.errors.map((issue, index) => <span key={`${issue.code}_${index}`}><AlertTriangle size={12} /> {issue.message}</span>)}
+          </div>
+        )}
         <div className="modal-footer"><span>{t('dz.sqlFoot')}</span><button type="button" className="button button-primary" onClick={onDownload}><Download size={15} /> {t('dz.downloadSql')}</button></div>
       </section>
     </div>
   )
-}
-
-function buildSql(nodes: TableNodeType[], edges: RelationEdge[]) {
-  return nodes.map((node) => {
-    const columns = node.data.columns.map((column) => {
-      const key = column.key === 'PK' ? ' PRIMARY KEY' : ''
-      const notNull = column.nullable === false || column.key === 'PK' ? ' NOT NULL' : ''
-      return `  ${column.name} ${column.type}${notNull}${key}`
-    })
-    edges.filter((edge) => edge.target === node.id).forEach((edge) => {
-      const parent = nodes.find((candidate) => candidate.id === edge.source)
-      const foreignKey = parent && node.data.columns.find((column) => column.key === 'FK' && column.name.toLowerCase().startsWith(parent.data.name.replace(/s$/, '').toLowerCase()))
-      if (parent && foreignKey) columns.push(`  FOREIGN KEY (${foreignKey.name}) REFERENCES ${parent.data.name}(id)`)
-    })
-    return `CREATE TABLE ${node.data.name} (\n${columns.join(',\n')}\n);`
-  }).join('\n\n')
-}
-
-function splitSqlDefinitions(value: string) {
-  const definitions: string[] = []
-  let current = ''
-  let depth = 0
-  for (const character of value) {
-    if (character === '(') depth += 1
-    if (character === ')') depth -= 1
-    if (character === ',' && depth === 0) {
-      if (current.trim()) definitions.push(current.trim())
-      current = ''
-    } else {
-      current += character
-    }
-  }
-  if (current.trim()) definitions.push(current.trim())
-  return definitions
 }

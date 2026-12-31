@@ -118,8 +118,8 @@ export const initialNodes: TableNodeType[] = [
 ]
 
 export const initialEdges: RelationEdge[] = [
-  { id: 'users-orders', source: 'users', target: 'orders', label: '1:N', type: 'smoothstep', animated: false },
-  { id: 'orders-items', source: 'orders', target: 'order_items', label: '1:N', type: 'smoothstep' },
-  { id: 'products-items', source: 'products', target: 'order_items', label: '1:N', type: 'smoothstep' },
-  { id: 'orders-payments', source: 'orders', target: 'payments', label: '1:1', type: 'smoothstep' },
+  { id: 'users-orders', source: 'users', target: 'orders', label: '1:N', type: 'relation', animated: false },
+  { id: 'orders-items', source: 'orders', target: 'order_items', label: '1:N', type: 'relation' },
+  { id: 'products-items', source: 'products', target: 'order_items', label: '1:N', type: 'relation' },
+  { id: 'orders-payments', source: 'orders', target: 'payments', label: '1:1', type: 'relation' },
 ]
