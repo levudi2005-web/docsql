@@ -131,21 +131,40 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-height: 44px;
 }
 
 .brand-mark {
   display: grid;
-  flex: 0 0 42px;
+  flex: 0 0 80px;
   place-items: center;
-  width: 42px;
+  width: 80px;
   height: 42px;
+  padding: 4px 6px;
   border-radius: 14px;
-  background: linear-gradient(140deg, var(--accent-2), var(--accent-strong));
-  color: #fff;
+  background: #fff;
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.22);
+}
+
+.brand-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.sidebar-collapsed .brand {
+  justify-content: center;
+}
+
+.sidebar-collapsed .brand-mark {
+  flex: 0 0 56px;
+  width: 56px;
+  height: 36px;
+  padding: 3px 4px;
+  border-radius: 12px;
 }
 
 .brand-copy {
@@ -157,8 +176,9 @@
 
 .brand-copy strong {
   color: #fff;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .brand-copy span {
@@ -3962,6 +3982,17 @@
   .user-menu,
   .brand .sidebar-collapse {
     display: none;
+  }
+
+  .brand {
+    justify-content: center;
+  }
+
+  .brand-mark {
+    flex: 0 0 56px;
+    width: 56px;
+    height: 36px;
+    padding: 3px 4px;
   }
 
   .nav-item {

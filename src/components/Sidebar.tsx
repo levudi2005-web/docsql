@@ -4,7 +4,6 @@ import {
   Bot,
   ChevronDown,
   CircleHelp,
-  Database,
   Gauge,
   LayoutDashboard,
   PanelLeftClose,
@@ -16,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useI18n, type TranslationKey } from '../i18n'
+import logoUrl from '../assets/logo.png'
 
 export type PageId = 'dashboard' | 'designer' | 'playground' | 'simulator' | 'analyzer' | 'docs'
 
@@ -59,11 +59,12 @@ export function Sidebar({ page, collapsed, onNavigate, onToggle }: SidebarProps)
   return (
     <aside className={`sidebar ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <div className="brand">
-        <div className="brand-mark"><Database size={20} strokeWidth={2.2} /></div>
+        <div className="brand-mark" title={t('app.name')}>
+          <img src={logoUrl} alt={t('app.name')} width={560} height={311} />
+        </div>
         {!collapsed && (
           <div className="brand-copy">
             <strong>{t('app.name')}</strong>
-            <span>{t('app.tagline')}</span>
           </div>
         )}
         {!collapsed && (
