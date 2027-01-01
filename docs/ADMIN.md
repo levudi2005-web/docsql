@@ -107,6 +107,12 @@ Bộ test chạy **toàn bộ** thư mục `migrations/` theo đúng thứ tự 
 
 Đặt secret bằng `wrangler secret put <TÊN>`; không có secret nào nằm trong mã nguồn, file cấu hình
 hay log. Thiếu `AI_KEY_ENCRYPTION_KEY` thì API từ chối lưu key (fail closed) thay vì lưu bản rõ.
+Worker yêu cầu `ADMIN_KEY_PEPPER` và `BOOTSTRAP_TOKEN` tối thiểu 16 ký tự; hướng dẫn sinh giá trị,
+quản lý khóa mã hóa AI và bootstrap an toàn bằng PowerShell nằm trong [AUTH.md](./AUTH.md) §6–7.
+
+Hiện `wrangler.jsonc` chỉ đặt `ENVIRONMENT=development` ở cấp gốc và không có `env.production`.
+Xác minh Cloudflare Build command/environment cùng vars Dashboard trước production; không giả định
+named environment kế thừa cấu hình gốc.
 
 ## 6. Chức năng đã hoàn thành
 

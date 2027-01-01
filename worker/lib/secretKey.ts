@@ -1,4 +1,4 @@
-import type { AdminCredentialRow, Env } from '../types.ts'
+import type { AdminCredentialRow, D1PreparedStatement, Env } from '../types.ts'
 import {
   generateAdminSecretKey,
   generateToken,
@@ -57,29 +57,19 @@ export async function verifySecretKey(env: Env, provided: string): Promise<Secre
 
 export type CredentialInput = { secret: string; label: string; createdBy: string | null }
 
-/** Ghi khoá mới thành khoá duy nhất đang hiệu lực (khoá cũ bị thu hồi). */
-export async function storeCredential(
-  env: Env,
-  input: CredentialInput,
-  revokeReason = 'rotated',
-): Promise<AdminCredentialRow> {
+export type PreparedCredential = {
+  credential: AdminCredentialRow
+  insert: D1PreparedStatement
+}
+
+/** Chuẩn bị credential để có thể lưu cùng các dữ liệu liên quan trong một D1 batch. */
+export async function prepareCredential(env: Env, input: CredentialInput): Promise<PreparedCredential> {
   const hash = await hashSecretKey(env, input.secret)
   if (!hash) throw new Error('ADMIN_KEY_PEPPER is not configured')
   const now = nowSeconds()
   const id = `cred_${generateToken(12)}`
   const fingerprint = await keyFingerprint(input.secret)
-
-  await env.DB.batch([
-    env.DB.prepare(
-      'UPDATE admin_credentials SET is_active = 0, revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE is_active = 1',
-    ).bind(now, input.createdBy, revokeReason),
-    env.DB.prepare(
-      'INSERT INTO admin_credentials (id, label, key_hash, key_fingerprint, pepper_version, is_active, created_at, created_by) '
-      + 'VALUES (?, ?, ?, ?, 1, 1, ?, ?)',
-    ).bind(id, input.label, hash, fingerprint, now, input.createdBy),
-  ])
-
-  return {
+  const credential: AdminCredentialRow = {
     id,
     label: input.label,
     key_hash: hash,
@@ -92,6 +82,31 @@ export async function storeCredential(
     revoked_by: null,
     revoke_reason: null,
   }
+  const insert = env.DB.prepare(
+    'INSERT INTO admin_credentials (id, label, key_hash, key_fingerprint, pepper_version, is_active, created_at, created_by) '
+    + 'VALUES (?, ?, ?, ?, 1, 1, ?, ?)',
+  ).bind(id, input.label, hash, fingerprint, now, input.createdBy)
+
+  return { credential, insert }
+}
+
+/** Ghi khoá mới thành khoá duy nhất đang hiệu lực (khoá cũ bị thu hồi). */
+export async function storeCredential(
+  env: Env,
+  input: CredentialInput,
+  revokeReason = 'rotated',
+): Promise<AdminCredentialRow> {
+  const prepared = await prepareCredential(env, input)
+  const now = nowSeconds()
+
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE admin_credentials SET is_active = 0, revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE is_active = 1',
+    ).bind(now, input.createdBy, revokeReason),
+    prepared.insert,
+  ])
+
+  return prepared.credential
 }
 
 export type RotationResult = { credential: AdminCredentialRow; revealedOnce: string | null }

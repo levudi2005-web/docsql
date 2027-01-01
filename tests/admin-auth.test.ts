@@ -102,6 +102,48 @@ test('2c. Bootstrap chỉ chạy được một lần và cần đúng BOOTSTRAP
   assert.equal(noToken.response.body.error.code, 'bootstrap_disabled', 'thiếu Worker secret thì bootstrap tắt hẳn')
 })
 
+test('2f. Hai bootstrap đồng thời chỉ tạo đúng một Super Admin và credential', async () => {
+  const { env } = createSuite()
+  const responses = await Promise.all([
+    bootstrapSuperAdmin(env, { email: ADMIN_EMAIL }),
+    bootstrapSuperAdmin(env, { email: 'second-root@docsql.test' }),
+  ])
+
+  assert.deepEqual(responses.map(({ response }) => response.status).sort(), [201, 409])
+  const users = await env.DB.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>()
+  const admins = await env.DB.prepare(
+    "SELECT COUNT(DISTINCT ur.user_id) AS total FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.name IN ('ADMIN', 'SUPER_ADMIN')",
+  ).first<{ total: number }>()
+  const credentials = await env.DB.prepare('SELECT COUNT(*) AS total FROM admin_credentials WHERE is_active = 1')
+    .first<{ total: number }>()
+
+  assert.equal(Number(users?.total), 1)
+  assert.equal(Number(admins?.total), 1)
+  assert.equal(Number(credentials?.total), 1)
+})
+
+test('2g. Lỗi khi ghi credential rollback cả user và role bootstrap', async () => {
+  const { env } = createSuite()
+  await env.DB.exec(
+    "CREATE TRIGGER fail_bootstrap_credential BEFORE INSERT ON admin_credentials "
+    + "WHEN NEW.label = 'bootstrap' BEGIN SELECT RAISE(FAIL, 'injected bootstrap failure'); END",
+  )
+
+  const { response } = await bootstrapSuperAdmin(env)
+  assert.equal(response.status, 500)
+
+  const users = await env.DB.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>()
+  const adminRoles = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM user_roles WHERE role_id = 'role_super_admin'",
+  ).first<{ total: number }>()
+  const credentials = await env.DB.prepare('SELECT COUNT(*) AS total FROM admin_credentials')
+    .first<{ total: number }>()
+
+  assert.equal(Number(users?.total), 0)
+  assert.equal(Number(adminRoles?.total), 0)
+  assert.equal(Number(credentials?.total), 0)
+})
+
 test('2d. Không có Secret Key hợp lệ thì không thể đăng nhập Admin', async () => {
   const { env } = createSuite()
   await bootstrapSuperAdmin(env)

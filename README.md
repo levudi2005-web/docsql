@@ -101,7 +101,7 @@ npm run bootstrap:admin     # khởi tạo Super Admin đầu tiên (xem docs/AU
 
 ```bash
 # .dev.vars (không commit) — xem docs/AUTH.md §6
-# ADMIN_KEY_PEPPER=<chuỗi ngẫu nhiên >= 32 byte>
+# ADMIN_KEY_PEPPER=<tối thiểu 16 ký tự; khuyến nghị 32 byte ngẫu nhiên>
 # BOOTSTRAP_TOKEN=<chuỗi ngẫu nhiên >= 16 ký tự>
 npm run db:migrate:local
 npm run preview:cf   # Worker trên http://127.0.0.1:8787

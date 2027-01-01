@@ -123,17 +123,29 @@ npm run db:migrate:remote                   # áp migration lên D1 thật (--re
 Không bao giờ đặt trong `wrangler.jsonc` hay `.env` được commit:
 
 ```bash
-# Pepper cho HMAC-SHA-256 của Admin Secret Key (>= 32 byte ngẫu nhiên)
+# Tạo 32 byte ngẫu nhiên; nhập giá trị được in vào prompt của Wrangler.
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 npx wrangler secret put ADMIN_KEY_PEPPER
 
-# Mã dùng một lần để khởi tạo Super Admin (>= 16 ký tự, sinh ngẫu nhiên)
+# Tạo 24 byte ngẫu nhiên (32 ký tự base64url); nhập vào prompt của Wrangler.
 node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
 npx wrangler secret put BOOTSTRAP_TOKEN
+
+# Tạo đúng 32 byte cho AES-256-GCM; lưu ổn định, không xoay nếu còn ciphertext cần đọc.
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+npx wrangler secret put AI_KEY_ENCRYPTION_KEY
 ```
+
+Mã nguồn hiện yêu cầu `ADMIN_KEY_PEPPER` và `BOOTSTRAP_TOKEN` tối thiểu 16 ký tự;
+khuyến nghị dùng các giá trị ngẫu nhiên nêu trên. `ADMIN_KEY_PEPPER` phải được giữ ổn định
+sau khi đã tạo credential vì nó tham gia xác minh Admin Secret Key. `AI_KEY_ENCRYPTION_KEY`
+phải giải mã thành đúng 32 byte; Worker nhận 64 ký tự hex hoặc Base64 của 32 byte.
+Nếu mất/thay khóa này, các API key AI đã mã hóa trong D1 không thể giải mã.
 
 Thiếu `ADMIN_KEY_PEPPER` ⇒ toàn bộ `/api/admin-auth/*` trả `503 secret_not_configured` (fail closed).
 Thiếu `BOOTSTRAP_TOKEN` ⇒ `POST /api/admin-auth/bootstrap` trả `403 bootstrap_disabled`.
+Các lệnh `wrangler secret put` sẽ hỏi giá trị trong prompt: không đặt giá trị bí mật trên dòng
+lệnh, không bật PowerShell transcription và không lưu đầu ra tạo khóa vào tệp hoặc clipboard history.
 
 Phát triển cục bộ: tạo `.dev.vars` (đã nằm trong `.gitignore`) với hai dòng trên rồi chạy
 `npm run preview:cf` (hoặc `wrangler dev` + `npm run dev`; Vite proxy `/api` → `127.0.0.1:8787`).
@@ -180,19 +192,44 @@ Trong ứng dụng: `/login` và `/register` hiển thị khối nút OAuth (`OA
 (nếu có trả `409 bootstrap_completed`), yêu cầu header `X-Bootstrap-Token`.
 
 ```powershell
-$env:DOCSQL_BOOTSTRAP_TOKEN = "<giá trị đã đặt bằng wrangler secret put BOOTSTRAP_TOKEN>"
-$env:ADMIN_EMAIL = "admin@your-domain.tld"
-$env:ADMIN_PASSWORD = "<mật khẩu >= 12 ký tự, có chữ và số>"
-node scripts/bootstrap-admin.mjs https://docsql.<account>.workers.dev
+function ConvertFrom-SecureInput([System.Security.SecureString] $Value) {
+  $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Value)
+  try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+  finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+}
+
+$bootstrapInput = Read-Host "Bootstrap token" -AsSecureString
+$passwordInput = Read-Host "Admin password" -AsSecureString
+try {
+  $env:DOCSQL_BOOTSTRAP_TOKEN = ConvertFrom-SecureInput $bootstrapInput
+  $env:ADMIN_PASSWORD = ConvertFrom-SecureInput $passwordInput
+  $env:ADMIN_EMAIL = Read-Host "Admin email"
+  node scripts/bootstrap-admin.mjs https://docsql.<account>.workers.dev
+} finally {
+  Remove-Item Env:DOCSQL_BOOTSTRAP_TOKEN -ErrorAction SilentlyContinue
+  Remove-Item Env:ADMIN_PASSWORD -ErrorAction SilentlyContinue
+  Remove-Item Env:ADMIN_EMAIL -ErrorAction SilentlyContinue
+  $bootstrapInput.Dispose()
+  $passwordInput.Dispose()
+}
 ```
 
-Script sinh Admin Secret Key 160-bit bằng `crypto.randomBytes`, gửi **một lần**, in ra terminal
-kèm mã khôi phục. Không có tệp nào được ghi, không có log nào chứa khoá. Sau khi thành công, hãy
-xoá `BOOTSTRAP_TOKEN`:
+`Read-Host -AsSecureString` tránh hiển thị token/mật khẩu khi nhập; script không tự ghi chúng vào
+tệp hoặc log. Chạy trong terminal riêng tư, không bật transcription, không redirect/ghi stdout
+vào CI hoặc tệp: khi thành công script chỉ in Admin Secret Key và recovery code một lần.
+URL production bắt buộc HTTPS; chỉ HTTP loopback mới được dùng cho phát triển cục bộ.
+Nếu lỗi mạng/redirect làm mất xác nhận, không chạy lại ngay: kiểm tra trạng thái bootstrap trước.
+Sau khi thành công, hãy xoá `BOOTSTRAP_TOKEN`:
 
 ```bash
 npx wrangler secret delete BOOTSTRAP_TOKEN
 ```
+
+`wrangler.jsonc` hiện đặt `ENVIRONMENT` ở vars cấp gốc thành `development` và không khai báo
+`env.production`. Không thể suy ra từ repository liệu Cloudflare Builds dùng `--env production`
+hay vars Dashboard riêng. Trước khi production, xác minh build command/environment trong Cloudflare;
+chỉ sau đó cấu hình `ENVIRONMENT=production` trong đúng environment đang deploy. Không dùng cấu hình
+`development` hiện tại để kết luận môi trường Worker production.
 
 ## 8. Quản lý Admin Secret Key
 

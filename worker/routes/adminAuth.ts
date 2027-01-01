@@ -2,6 +2,7 @@ import type { RouteContext } from '../types.ts'
 import { auditEvent } from '../lib/audit.ts'
 import {
   equalizePasswordTiming,
+  generateToken,
   generateRecoveryCode,
   hashPassword,
   isValidAdminSecretKeyFormat,
@@ -12,10 +13,18 @@ import {
 import { appendCookies, errorResponse, isSecureRequest, jsonResponse, readJson, stringField } from '../lib/http.ts'
 import { guardAdmin, publicAdmin } from '../lib/guards.ts'
 import { lockoutState, pruneAttempts, recordAttempt } from '../lib/ratelimit.ts'
-import { getPepper, storeCredential, verifySecretKey } from '../lib/secretKey.ts'
+import { getPepper, prepareCredential, verifySecretKey } from '../lib/secretKey.ts'
 import { loadSecuritySettings } from '../lib/settings.ts'
 import { clearCookies, createAdminSession, revokeAdminSession, sessionCookies, touchAdminStepUp } from '../lib/sessions.ts'
-import { countAdmins, createUser, findUserByEmail, getUserRoles, isValidEmail, normalizeEmail, touchLastLogin } from '../repo/users.ts'
+import {
+  countAdmins,
+  createBootstrapAdmin,
+  findUserByEmail,
+  getUserRoles,
+  isValidEmail,
+  normalizeEmail,
+  touchLastLogin,
+} from '../repo/users.ts'
 
 const ADMIN_GENERIC_ERROR = { message: 'admin_credentials_incorrect' }
 
@@ -240,14 +249,28 @@ export async function handleAdminBootstrap(ctx: RouteContext): Promise<Response>
 
   const settings = await loadSecuritySettings(ctx.env)
   const recoveryCode = generateRecoveryCode()
-  const user = await createUser(ctx.env, {
-    email,
-    displayName,
-    passwordHash: await hashPassword(password, settings.passwordIterations),
-    recoveryCodeHash: await sha256Hex(recoveryCode.trim().toUpperCase()),
-    roles: ['SUPER_ADMIN'],
+  const userId = `usr_${generateToken(12)}`
+  const preparedCredential = await prepareCredential(ctx.env, {
+    secret: secretKey,
+    label: 'bootstrap',
+    createdBy: userId,
   })
-  const credential = await storeCredential(ctx.env, { secret: secretKey, label: 'bootstrap', createdBy: user.id }, 'bootstrap')
+  let user
+  try {
+    user = await createBootstrapAdmin(ctx.env, {
+      id: userId,
+      email,
+      displayName,
+      passwordHash: await hashPassword(password, settings.passwordIterations),
+      recoveryCodeHash: await sha256Hex(recoveryCode.trim().toUpperCase()),
+      credentialInsert: preparedCredential.insert,
+    })
+  } catch (error) {
+    // The active-credential unique index arbitrates concurrent bootstrap batches.
+    if ((await countAdmins(ctx.env)) > 0) return errorResponse('bootstrap_completed')
+    throw error
+  }
+  const credential = preparedCredential.credential
 
   await auditEvent(ctx, {
     actorType: 'system',

@@ -1,4 +1,4 @@
-import type { Env, RoleName, UserRow } from '../types.ts'
+import type { D1PreparedStatement, Env, RoleName, UserRow } from '../types.ts'
 import { generateToken } from '../lib/crypto.ts'
 import { nowSeconds } from '../lib/http.ts'
 import { isRoleName, ROLE_ID } from '../lib/rbac.ts'
@@ -49,6 +49,46 @@ export async function createUser(env: Env, input: CreateUserInput): Promise<User
 
   return {
     id,
+    email,
+    email_normalized: normalized,
+    display_name: input.displayName,
+    password_hash: input.passwordHash,
+    recovery_code_hash: input.recoveryCodeHash,
+    status: 'active',
+    created_at: now,
+    updated_at: now,
+    last_login_at: null,
+  }
+}
+
+/** Tạo Super Admin đầu tiên cùng credential trong một giao dịch D1 nguyên tử. */
+export async function createBootstrapAdmin(
+  env: Env,
+  input: {
+    id: string
+    email: string
+    displayName: string
+    passwordHash: string
+    recoveryCodeHash: string
+    credentialInsert: D1PreparedStatement
+  },
+): Promise<UserRow> {
+  const now = nowSeconds()
+  const email = input.email.trim()
+  const normalized = normalizeEmail(email)
+
+  await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO users (id, email, email_normalized, display_name, password_hash, recovery_code_hash, status, '
+      + 'created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(input.id, email, normalized, input.displayName, input.passwordHash, input.recoveryCodeHash, 'active', now, now),
+    env.DB.prepare('INSERT INTO user_roles (user_id, role_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?)')
+      .bind(input.id, ROLE_ID.SUPER_ADMIN, null, now),
+    input.credentialInsert,
+  ])
+
+  return {
+    id: input.id,
     email,
     email_normalized: normalized,
     display_name: input.displayName,

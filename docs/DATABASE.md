@@ -418,7 +418,7 @@ Seed **không** tạo: tài khoản, vai trò ADMIN, Admin Secret Key, mã khôi
 **Bootstrap Super Admin đầu tiên** (một lần, sau khi đặt secret):
 
 ```bash
-npx wrangler secret put BOOTSTRAP_TOKEN     # chuỗi ngẫu nhiên >= 32 ký tự
+npx wrangler secret put BOOTSTRAP_TOKEN     # tối thiểu 16 ký tự; khuyến nghị 24 byte ngẫu nhiên
 npm run bootstrap:admin                     # POST /api/admin-auth/bootstrap
 ```
 
