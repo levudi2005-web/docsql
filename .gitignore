@@ -37,3 +37,9 @@ dist-ssr
 .wrangler/
 .cloudflare/
 
+# Local D1 verification sandbox + scratch dumps
+.d1-verify/
+.d1-verify*/
+/*.txt
+*.out
+
