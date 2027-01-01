@@ -13,7 +13,8 @@
     "test": "node --test --experimental-strip-types tests/",
     "preview": "vite preview",
     "preview:cf": "npm run build && wrangler dev",
-    "deploy": "npm run build && wrangler deploy",
+    "verify:deploy": "node scripts/check-deploy-config.mjs",
+    "deploy": "npm run verify:deploy && npm run build && wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply docsql-auth --local",
     "db:migrate:remote": "wrangler d1 migrations apply docsql-auth --remote",
     "bootstrap:admin": "node scripts/bootstrap-admin.mjs"

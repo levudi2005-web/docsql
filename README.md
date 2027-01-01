@@ -111,7 +111,12 @@ npm run dev          # Vite trên http://localhost:5173, /api được proxy san
 
 ## Triển khai lên Cloudflare
 
-Dự án đã cấu hình sẵn `wrangler.jsonc` (Static Assets, SPA fallback) cùng `public/_redirects` và `public/_headers`.
+Dự án đã cấu hình sẵn `wrangler.jsonc` (Static Assets, SPA fallback) và `public/_headers`.
+
+> Không dùng `public/_redirects`: quy tắc `/* /index.html 200` trùng với
+> `assets.not_found_handling = "single-page-application"` nên Cloudflare từ chối deploy
+> (`Invalid _redirects configuration: Infinite loop detected`, mã 100324). SPA fallback do
+> `wrangler.jsonc` đảm nhiệm.
 
 **Cách 1 — kết nối GitHub (khuyến nghị)**
 
@@ -132,7 +137,11 @@ riêng `/api/*` đi vào Worker (`assets.run_worker_first`).
 **Cần chuẩn bị trước lần deploy đầu tiên**
 
 ```bash
-npx wrangler d1 create docsql-auth            # dán database_id vào wrangler.jsonc
+# D1: chỉ tạo MỚI khi chưa có database. Nếu `docsql-auth` đã tồn tại, lấy ID thật:
+#   npx wrangler d1 list            → copy cột Database ID của docsql-auth
+# rồi dán vào wrangler.jsonc (d1_databases[0].database_id). UUID toàn số 0 là giá trị mẫu:
+# `npm run verify:deploy` (chạy tự động trước `npm run deploy`) sẽ chặn deploy.
+npx wrangler d1 create docsql-auth            # chỉ khi chưa có database docsql-auth
 npx wrangler r2 bucket create docsql-storage  # tuỳ chọn
 npx wrangler secret put ADMIN_KEY_PEPPER      # bắt buộc, xem docs/AUTH.md §6
 npx wrangler secret put BOOTSTRAP_TOKEN       # để khởi tạo Super Admin
@@ -211,6 +220,6 @@ tests/                        # node --test + D1 giả lập (node:sqlite)
 docs/AUTH.md                  # tài liệu chi tiết xác thực & phân quyền
 docs/ADMIN.md                 # bàn giao hệ thống quản trị & trung tâm AI
 docs/DATABASE.md              # thiết kế CSDL D1: bảng, khoá, ràng buộc, chỉ mục, migration, seed
-public/_headers, public/_redirects
+public/_headers
 wrangler.jsonc                # Worker + Static Assets + D1 + R2
 ```

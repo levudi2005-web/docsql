@@ -427,9 +427,13 @@ statement với tham số bind, không nối chuỗi dữ liệu người dùng.
 ## 14. Triển khai Cloudflare D1 (từng bước)
 
 ```bash
-# 1) Tạo database (một lần)
+# 1) Tạo database (một lần) — BỎ QUA nếu `docsql-auth` đã tồn tại trong tài khoản
 npx wrangler d1 create docsql-auth
 #    → dán `database_id` trả về vào wrangler.jsonc (mục d1_databases[0])
+#    Nếu database đã có, lấy ID thật thay vì tạo mới:
+#    npx wrangler d1 list            → copy cột Database ID của docsql-auth
+#    (Cloudflare Dashboard → Storage & Databases → D1 → docsql-auth → Database ID)
+#    UUID toàn số 0 chỉ là giá trị mẫu — `npm run verify:deploy` sẽ chặn deploy nếu còn.
 
 # 2) Áp dụng migration
 npm run db:migrate:remote
