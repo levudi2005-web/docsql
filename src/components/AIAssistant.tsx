@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   AlertCircle,
   ArrowUp,
@@ -8,18 +8,24 @@ import {
   Code2,
   Database,
   GitBranch,
+  History,
   LoaderCircle,
   MessageCircle,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
+  SquarePen,
   Table2,
+  Trash2,
   X,
 } from 'lucide-react'
+import { useUserAuth } from '../auth/UserAuth'
 import { useI18n, type TranslationKey } from '../i18n'
+import { api, ApiError } from '../lib/api'
 import type { AssistantDatabaseContext } from '../types'
 
 type RequestContext = AssistantDatabaseContext & {
@@ -30,7 +36,8 @@ type ConversationMessage = {
   id: string
   role: 'user' | 'assistant'
   text: string
-  status?: 'checking' | 'unavailable'
+  status?: 'checking' | 'ready' | 'unavailable' | 'disabled'
+  prompt?: string
   context?: RequestContext
   showDataOptions?: boolean
   showActionPreview?: boolean
@@ -41,6 +48,27 @@ type AIAssistantProps = {
   onClose: () => void
   context: AssistantDatabaseContext
   query?: string
+}
+
+/** Hội thoại đã lưu của người dùng (`GET /api/ai/conversations`). */
+type ConversationSummary = {
+  id: string
+  title: string
+  provider: string | null
+  model: string | null
+  messageCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** Tin nhắn đã lưu (`GET /api/ai/conversations/:id`). */
+type StoredMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  status: string
+  errorCode: string | null
+  createdAt: number
 }
 
 const quickPromptKeys: TranslationKey[] = [
@@ -54,11 +82,95 @@ const quickPromptKeys: TranslationKey[] = [
 
 export function AIAssistant({ open, onClose, context, query }: AIAssistantProps) {
   const { t } = useI18n()
+  const { status } = useUserAuth()
   const [messages, setMessages] = useState<ConversationMessage[]>([])
   const [input, setInput] = useState('')
   const [minimized, setMinimized] = useState(false)
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyError, setHistoryError] = useState('')
+  const [loadingChat, setLoadingChat] = useState(false)
+  const [activeId, setActiveId] = useState('')
+  const activeIdRef = useRef('')
   const messageEndRef = useRef<HTMLDivElement>(null)
   const timersRef = useRef<number[]>([])
+
+  const signedIn = status === 'authenticated'
+
+  const selectConversation = useCallback((id: string) => {
+    activeIdRef.current = id
+    setActiveId(id)
+  }, [])
+
+  /** Tải lại danh sách hội thoại; lỗi mạng chỉ hiện ghi chú, không phá khung chat. */
+  const refreshConversations = useCallback(async () => {
+    if (!signedIn) return
+    try {
+      const result = await api.get<{ conversations: ConversationSummary[] }>('/api/ai/conversations')
+      setConversations(result.conversations)
+      setHistoryError('')
+    } catch {
+      setHistoryError(t('ai.historyFailed'))
+    }
+  }, [signedIn, t])
+
+  useEffect(() => {
+    if (open && signedIn) void refreshConversations()
+  }, [open, signedIn, refreshConversations])
+
+  const startNewConversation = () => {
+    setMessages([])
+    selectConversation('')
+    setHistoryOpen(false)
+  }
+
+  /** Mở một hội thoại đã lưu: nạp tin nhắn và dựng lại luồng hiển thị. */
+  const openConversation = async (id: string) => {
+    if (!signedIn || loadingChat) return
+    setLoadingChat(true)
+    try {
+      const result = await api.get<{ conversation: ConversationSummary; messages: StoredMessage[] }>(
+        `/api/ai/conversations/${encodeURIComponent(id)}`,
+      )
+      selectConversation(result.conversation.id)
+      setMessages(result.messages
+        .filter((message) => message.role === 'user' || message.content?.trim())
+        .map<ConversationMessage>((message) => ({
+          id: message.id,
+          role: message.role,
+          text: message.content,
+          status: message.role === 'assistant' ? (message.status === 'error' ? 'unavailable' : 'ready') : undefined,
+        })))
+      setHistoryOpen(false)
+      setHistoryError('')
+    } catch {
+      setHistoryError(t('ai.historyFailed'))
+    } finally {
+      setLoadingChat(false)
+    }
+  }
+
+  const renameConversation = async (item: ConversationSummary) => {
+    const next = window.prompt(t('ai.chatRename'), item.title)
+    if (!next || !next.trim() || next.trim() === item.title) return
+    try {
+      await api.patch(`/api/ai/conversations/${encodeURIComponent(item.id)}`, { title: next.trim() }, 'user')
+      await refreshConversations()
+    } catch {
+      setHistoryError(t('ai.historyFailed'))
+    }
+  }
+
+  const removeConversation = async (item: ConversationSummary) => {
+    if (!window.confirm(t('ai.chatDeleteConfirm'))) return
+    try {
+      await api.delete(`/api/ai/conversations/${encodeURIComponent(item.id)}`, 'user')
+      if (activeIdRef.current === item.id) startNewConversation()
+      await refreshConversations()
+    } catch {
+      setHistoryError(t('ai.historyFailed'))
+    }
+  }
 
   useEffect(() => {
     if (open && !minimized) messageEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -68,14 +180,56 @@ export function AIAssistant({ open, onClose, context, query }: AIAssistantProps)
     timersRef.current.forEach((timer) => window.clearTimeout(timer))
   }, [])
 
-  const settlePreviewRequest = (messageId: string) => {
-    const timer = window.setTimeout(() => {
+  /**
+   * Gọi cổng AI thật của Worker (`POST /api/ai/chat`). Cổng này chịu sự chi phối
+   * của công tắc `AI SYSTEM` và mọi hạn mức do quản trị viên đặt, nên khi AI bị
+   * tắt người dùng nhận thông báo tạm ngưng thay vì câu trả lời.
+   */
+  const requestAi = async (messageId: string, prompt: string, requestContext: RequestContext) => {
+    const contextLines = [
+      requestContext.projectName ? `Project: ${requestContext.projectName}` : '',
+      requestContext.dialect ? `Dialect: ${requestContext.dialect}` : '',
+      requestContext.tables.length
+        ? `Tables: ${requestContext.tables
+            .map((table) => `${table.name}(${table.columns.map((column) => column.name).join(', ')})`)
+            .join('; ')}`
+        : '',
+      requestContext.relationships.length
+        ? `Relationships: ${requestContext.relationships
+            .map((relation) => `${relation.sourceTable}->${relation.targetTable}`)
+            .join('; ')}`
+        : '',
+      requestContext.query?.trim() ? `SQL: ${requestContext.query}` : '',
+      requestContext.sqlSchema ? `Schema:\n${requestContext.sqlSchema}` : '',
+    ].filter(Boolean)
+
+    try {
+      const result = await api.post<{ reply: string; conversationId?: string }>(
+        '/api/ai/chat',
+        { prompt, context: contextLines.join('\n'), conversationId: activeIdRef.current || undefined },
+        'user',
+      )
+      // Backend tạo hội thoại ngay ở lượt đầu và trả lại id — giữ id đó để các
+      // lượt sau nối tiếp đúng hội thoại thay vì mở hội thoại mới.
+      if (result.conversationId) selectConversation(result.conversationId)
       setMessages((current) => current.map((message) =>
-        message.id === messageId ? { ...message, status: 'unavailable', text: t('ai.unavailable') } : message,
+        message.id === messageId ? { ...message, status: 'ready', text: result.reply } : message,
       ))
-      timersRef.current = timersRef.current.filter((item) => item !== timer)
-    }, 650)
-    timersRef.current.push(timer)
+      void refreshConversations()
+    } catch (failure) {
+      const code = failure instanceof ApiError ? failure.code : ''
+      const status = code === 'ai_disabled' ? 'disabled' : 'unavailable'
+      const text = code === 'ai_disabled'
+        ? t('ai.suspended')
+        : code === 'ai_limit_exceeded'
+          ? t('ai.limit')
+          : t('ai.unavailable')
+      setMessages((current) => current.map((message) =>
+        message.id === messageId ? { ...message, status, text } : message,
+      ))
+      // Lượt lỗi vẫn được lưu vào hội thoại nên danh sách lịch sử có thể đổi.
+      void refreshConversations()
+    }
   }
 
   const submit = (value: string) => {
@@ -102,12 +256,14 @@ export function AIAssistant({ open, onClose, context, query }: AIAssistantProps)
       role: 'assistant',
       text: '',
       status: 'checking',
+      prompt: text,
+      context: requestContext,
       showActionPreview: /analy|relationship|structure|performance|index|improv|optim|phân tích|quan hệ|cấu trúc|hiệu năng/.test(lowerText),
     }
 
     setMessages((current) => [...current, userMessage, assistantMessage])
     setInput('')
-    settlePreviewRequest(messageId)
+    void requestAi(messageId, text, requestContext)
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -123,15 +279,17 @@ export function AIAssistant({ open, onClose, context, query }: AIAssistantProps)
   }
 
   const retry = (messageId: string) => {
+    const target = messages.find((message) => message.id === messageId)
+    if (!target?.context || !target.prompt) return
     setMessages((current) => current.map((message) =>
       message.id === messageId ? { ...message, status: 'checking', text: '' } : message,
     ))
-    settlePreviewRequest(messageId)
+    void requestAi(messageId, target.prompt, target.context)
   }
 
   return (
     <aside
-      className={`assistant-panel ${open ? 'assistant-visible' : ''} ${minimized ? 'assistant-minimized' : ''}`}
+      className={`assistant-panel ${open ? 'assistant-visible' : ''} ${minimized ? 'assistant-minimized' : ''} ${historyOpen && !minimized ? 'assistant-history-open' : ''}`}
       aria-label={t('ai.panelAria')}
       aria-hidden={!open}
       inert={!open}
@@ -141,16 +299,66 @@ export function AIAssistant({ open, onClose, context, query }: AIAssistantProps)
           <div className="assistant-brand-icon"><Sparkles size={17} /></div>
           <div className="assistant-heading-copy">
             <strong>{t('ai.title')}</strong>
-            <span><i /> {t('ai.status')}</span>
+            <span><i /> {t('ai.liveMode')}</span>
           </div>
         </div>
         <div className="assistant-header-actions">
+          {signedIn && (
+            <button
+              type="button"
+              className={`assistant-icon-button${historyOpen ? ' is-active' : ''}`}
+              aria-label={t('ai.historyAria')}
+              aria-pressed={historyOpen}
+              title={t('ai.history')}
+              onClick={() => setHistoryOpen((value) => !value)}
+            >
+              <History size={16} />
+            </button>
+          )}
           <button type="button" className="assistant-icon-button" aria-label={minimized ? t('ai.restore') : t('ai.minimize')} onClick={() => setMinimized((value) => !value)}>
             {minimized ? <ChevronUp size={16} /> : <Minus size={16} />}
           </button>
           <button type="button" className="assistant-icon-button" aria-label={t('ai.close')} onClick={() => { setMinimized(false); onClose() }}><X size={16} /></button>
         </div>
       </header>
+      {!minimized && signedIn && (
+        <aside className="assistant-history" aria-label={t('ai.historyAria')}>
+          <button type="button" className="assistant-new-chat" onClick={startNewConversation}>
+            <SquarePen size={14} /> {t('ai.newChat')}
+          </button>
+          {historyError && <p className="assistant-history-note" role="status"><AlertCircle size={12} /> {historyError}</p>}
+          {historyOpen && (
+            loadingChat
+              ? <p className="assistant-history-note"><LoaderCircle size={12} className="spin" /> {t('ai.chatLoading')}</p>
+              : conversations.length === 0
+                ? <p className="assistant-history-note">{t('ai.noHistory')}</p>
+                : (
+                  <ul className="assistant-chat-list">
+                    {conversations.map((item) => (
+                      <li key={item.id} className={`assistant-chat-item${activeId === item.id ? ' is-active' : ''}`}>
+                        <button
+                          type="button"
+                          className="assistant-chat-open"
+                          onClick={() => void openConversation(item.id)}
+                        >
+                          <strong>{item.title || t('ai.chatUntitled')}</strong>
+                          <span>{t('ai.chatMessageCount', { count: item.messageCount })}</span>
+                        </button>
+                        <div className="assistant-chat-actions">
+                          <button type="button" aria-label={t('ai.chatRename')} title={t('ai.chatRename')} onClick={() => void renameConversation(item)}>
+                            <Pencil size={12} />
+                          </button>
+                          <button type="button" aria-label={t('ai.chatDelete')} title={t('ai.chatDelete')} onClick={() => void removeConversation(item)}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )
+          )}
+        </aside>
+      )}
       {!minimized && (
         <>
           <div className="assistant-thread" aria-live="polite">
@@ -264,20 +472,29 @@ function UserMessage({ message }: { message: ConversationMessage }) {
 }
 function AssistantMessage({ message, onRetry }: { message: ConversationMessage; onRetry: () => void }) {
   const { t } = useI18n()
+  const meta = message.status === 'checking'
+    ? t('ai.checking')
+    : message.status === 'ready'
+      ? t('ai.connected')
+      : message.status === 'disabled'
+        ? t('ai.suspended')
+        : t('ai.notConnected')
   return (
     <article className="assistant-message assistant-message-ai">
       <div className="assistant-message-avatar assistant-ai-avatar"><Sparkles size={14} /></div>
       <div className="assistant-message-body">
-        <div className="assistant-message-meta"><strong>{t('ai.aiName')}</strong><span>{message.status === 'checking' ? t('ai.checking') : t('ai.notConnected')}</span></div>
+        <div className="assistant-message-meta"><strong>{t('ai.aiName')}</strong><span>{meta}</span></div>
         {message.status === 'checking' ? (
           <div className="assistant-bubble assistant-thinking"><LoaderCircle size={15} /><span>{t('ai.thinking')}</span></div>
+        ) : message.status === 'ready' ? (
+          <div className="assistant-bubble">{message.text}</div>
         ) : (
           <div className="assistant-unavailable">
             <div className="assistant-unavailable-copy"><AlertCircle size={15} /><span>{message.text}</span></div>
             <button type="button" className="assistant-retry-button" onClick={onRetry}><RotateCcw size={12} /> {t('ai.retry')}</button>
           </div>
         )}
-        {message.showActionPreview && message.status === 'unavailable' && <ActionPreviewPlaceholder />}
+        {message.showActionPreview && message.status === 'ready' && <ActionPreviewPlaceholder />}
       </div>
     </article>
   )

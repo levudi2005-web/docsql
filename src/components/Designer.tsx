@@ -46,15 +46,20 @@ import { ConceptNode } from './ConceptNode'
 import { DetailPanel } from './DetailPanel'
 import { EdgeActionsContext } from './edgeActions'
 import { diagramEdgeTypes } from './edgeTypes'
+import { ExportMenu } from './ExportMenu'
+import { SqlImportDialog } from './SqlImportDialog'
 import { TableNode } from './TableNode'
 import { useI18n, type TranslationKey } from '../i18n'
-import { applyDiagramToModel, buildViewDiagram, type ConceptNodeType, type ModelView } from '../model/bridge'
+import { buildDiagramSvg } from '../lib/diagramExport'
+import { slugifyFilename } from '../lib/export'
+import { applyDiagramToModel, buildViewDiagram, type ConceptNodeType, type ModelView, type ViewDiagram } from '../model/bridge'
 import { DBMS_INFO, type DbmsId } from '../model/dbms'
 import { generateSql } from '../model/generator'
-import { parseHandleId, resolveColumnHandleId } from '../model/handles'
-import { layoutWithElk } from '../model/layout'
+import { columnHandleId, parseHandleId, resolveColumnHandleId } from '../model/handles'
+import { layoutWithElk, type LayoutResult } from '../model/layout'
 import { normalizeParsedModel } from '../model/normalizer'
 import { detectDbms, parseSql } from '../model/parser'
+import type { RoutePoint } from '../model/routing'
 import {
   addProjectVersion,
   createProject,
@@ -67,11 +72,41 @@ import {
 } from '../model/projectStore'
 import type { UnifiedDatabaseModel } from '../model/types'
 import { validateSql } from '../model/validator'
-import type { AssistantDatabaseContext, RelationEdge, TableNodeType } from '../types'
+import type { AssistantDatabaseContext, Column, RelationEdge, TableNodeType } from '../types'
 
 const nodeTypes: NodeTypes = { table: TableNode, concept: ConceptNode }
 const defaultEdgeOptions = { type: 'relation', markerEnd: { type: MarkerType.ArrowClosed } }
 const DIAGRAM_KEY = 'docsql.diagram'
+const AUTO_LAYOUT_KEY = 'docsql.autolayout'
+
+function persistAutoLayout(on: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_LAYOUT_KEY, on ? 'on' : 'off')
+  } catch {
+    // storage unavailable: the toggle still works for this session
+  }
+}
+
+function readAutoLayout(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_LAYOUT_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+/** Attach (or clear) the route the layout engine picked, leaving the rest of the edge untouched. */
+function withRoute(edge: RelationEdge, route?: RoutePoint[]): RelationEdge {
+  if (route && route.length > 0) return { ...edge, data: { ...edge.data, route } }
+  if (!edge.data?.route) return edge
+  return { ...edge, data: { ...edge.data, route: undefined } }
+}
+
+/** How many rows a card renders — used to tell whether the diagram structure changed. */
+function nodeRowCount(node: TableNodeType | ConceptNodeType): number {
+  const data = node.data as { columns?: unknown[]; attributes?: unknown[] }
+  return data.columns?.length ?? data.attributes?.length ?? 0
+}
 const MODEL_VIEWS: ModelView[] = ['mcd', 'mld', 'mpd', 'erd', 'dfd']
 const VIEW_KEYS: Record<ModelView, { short: TranslationKey; full: TranslationKey }> = {
   mcd: { short: 'model.view.mcd', full: 'model.view.mcdFull' },
@@ -89,6 +124,8 @@ type DesignerProps = {
   onToast: (message: string) => void
   onContextChange: (context: AssistantDatabaseContext) => void
   onOpenConverter: () => void
+  /** The personal library dialog lives in `App`; the import dialog points at it. */
+  onOpenLibrary: () => void
 }
 
 export function Designer(props: DesignerProps) {
@@ -118,7 +155,7 @@ function normalizeRelation(connection: Connection): RelationEnds {
   }
 }
 
-function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChange, onOpenConverter }: DesignerProps) {
+function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChange, onOpenConverter, onOpenLibrary }: DesignerProps) {
   const { t } = useI18n()
   const [boot] = useState(() => {
     const store = getStoreSnapshot()
@@ -143,11 +180,21 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
   const [future, setFuture] = useState<DiagramSnapshot[]>([])
   const [selectedId, setSelectedId] = useState(boot.diagram.nodes[0]?.id ?? '')
   const [view, setView] = useState<ModelView>('mpd')
+  const [autoLayout, setAutoLayoutState] = useState(readAutoLayout)
+  const [derivedLayout, setDerivedLayout] = useState<{ key: string; nodes: ViewDiagram['nodes']; routes: Record<string, RoutePoint[]> } | null>(null)
+  const nodesRef = useRef(nodes)
+  const edgesRef = useRef(edges)
+  const lastLayoutKeyRef = useRef('')
+  // Keep the latest diagram reachable from async layout work and event handlers.
+  useEffect(() => {
+    nodesRef.current = nodes
+    edgesRef.current = edges
+  }, [nodes, edges])
   const [showSql, setShowSql] = useState(false)
   const [relationshipOpen, setRelationshipOpen] = useState(false)
   const [relationshipTarget, setRelationshipTarget] = useState('')
   const [relationshipCardinality, setRelationshipCardinality] = useState('1:N')
-  const importRef = useRef<HTMLInputElement>(null)
+  const [importOpen, setImportOpen] = useState(false)
   const loadedKeyRef = useRef(boot.key)
   const dirtyRef = useRef(false)
   const pendingRef = useRef<{ projectId: string; dbms: DbmsId; nodes: TableNodeType[]; edges: RelationEdge[] } | null>(null)
@@ -168,8 +215,40 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     [editable, liveModel, view],
   )
   type FlowNode = TableNodeType | ConceptNodeType
-  const flowNodes: FlowNode[] = editable ? nodes : (derivedDiagram?.nodes ?? [])
-  const flowEdges: RelationEdge[] = editable ? edges : (derivedDiagram?.edges ?? [])
+  /** Signature of the derived diagram: when it changes, the read-only views are laid out again. */
+  const derivedKey = useMemo(() => {
+    if (editable || !derivedDiagram) return ''
+    const nodesPart = derivedDiagram.nodes.map((node) => `${node.id}:${nodeRowCount(node)}`).join('|')
+    const edgesPart = derivedDiagram.edges.map((edge) => `${edge.id}:${edge.source}>${edge.target}`).join('|')
+    return `${view}#${nodesPart}#${edgesPart}`
+  }, [derivedDiagram, editable, view])
+
+  useEffect(() => {
+    if (editable || !derivedDiagram || !derivedKey) return
+    if (derivedLayout?.key === derivedKey) return
+    let cancelled = false
+    void (async () => {
+      // Read-only views (MCD, MLD, DFD) are always laid out by the engine, so every wire keeps its lane.
+      const result = await layoutWithElk(derivedDiagram.nodes, derivedDiagram.edges, 'RIGHT')
+      if (cancelled) return
+      setDerivedLayout({ key: derivedKey, nodes: result.nodes, routes: result.routes })
+      window.setTimeout(() => fitView({ padding: 0.16, duration: 220 }), 40)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [derivedDiagram, derivedKey, derivedLayout?.key, editable, fitView])
+
+  const readOnlyLayout = !editable && derivedLayout?.key === derivedKey ? derivedLayout : null
+  const flowNodes: FlowNode[] = editable
+    ? nodes
+    : (derivedDiagram?.nodes ?? []).map((node) => {
+        const position = readOnlyLayout?.nodes.find((item) => item.id === node.id)?.position
+        return position ? { ...node, position } : node
+      })
+  const flowEdges: RelationEdge[] = editable
+    ? edges
+    : (derivedDiagram?.edges ?? []).map((edge) => withRoute(edge, readOnlyLayout?.routes[edge.id]))
 
   const flushPending = useCallback(() => {
     if (!dirtyRef.current) return
@@ -233,6 +312,46 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     }
     onEdgesChange(changes)
   }, [onEdgesChange])
+
+  /** Positions and routes come back from the layout engine as one unit, so cards and wires always agree. */
+  const applyElkLayout = useCallback((result: LayoutResult<TableNodeType>) => {
+    const positions = new Map(result.nodes.map((node) => [node.id, node.position]))
+    setNodes((current) => current.map((node) => {
+      const position = positions.get(node.id)
+      return position ? { ...node, position } : node
+    }))
+    setEdges((current) => current.map((edge) => withRoute(edge, result.routes[edge.id])))
+  }, [setEdges, setNodes])
+
+  const editableLayoutKey = useMemo(() => {
+    if (!editable) return ''
+    const nodesPart = nodes.map((node) => `${node.id}:${node.data.columns.length}`).join('|')
+    const edgesPart = edges.map((edge) => `${edge.id}:${edge.source}>${edge.target}`).join('|')
+    return `${autoLayout ? 'auto' : 'manual'}#${nodesPart}#${edgesPart}`
+  }, [autoLayout, editable, edges, nodes])
+
+  useEffect(() => {
+    if (!editable || !autoLayout || !editableLayoutKey) return
+    if (lastLayoutKeyRef.current === editableLayoutKey) return
+    lastLayoutKeyRef.current = editableLayoutKey
+    let cancelled = false
+    void (async () => {
+      // Auto layout re-arranges the cards and hands every relationship its own lane.
+      const result = await layoutWithElk(nodesRef.current, edgesRef.current, 'RIGHT')
+      if (cancelled) return
+      applyElkLayout(result)
+      dirtyRef.current = true
+      window.setTimeout(() => fitView({ padding: 0.18, duration: 220 }), 30)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [applyElkLayout, autoLayout, editable, editableLayoutKey, fitView])
+
+  const setAutoLayout = useCallback((on: boolean) => {
+    setAutoLayoutState(on)
+    persistAutoLayout(on)
+  }, [])
 
   const openSqlPreview = useCallback(() => setShowSql(true), [])
   const saveHistory = useCallback(() => {
@@ -445,12 +564,126 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     onToast(t('toast.relRemoved'))
   }, [editable, markDirty, onToast, saveHistory, setEdges, t])
 
+  /** Rename a table (ids stay stable so relationships keep pointing at the same card). */
+  const renameTable = useCallback((tableId: string, name: string) => {
+    if (!editable) return
+    if (nodesRef.current.some((node) => node.id !== tableId && node.data.name.toLowerCase() === name.toLowerCase())) {
+      onToast(t('toast.duplicateTable'))
+      return
+    }
+    saveHistory()
+    markDirty()
+    setNodes((current) => current.map((node) => node.id === tableId ? { ...node, data: { ...node.data, name } } : node))
+  }, [editable, markDirty, onToast, saveHistory, setNodes, t])
+
+  const describeTable = useCallback((tableId: string, description: string) => {
+    if (!editable) return
+    saveHistory()
+    markDirty()
+    setNodes((current) => current.map((node) => node.id === tableId ? { ...node, data: { ...node.data, description } } : node))
+  }, [editable, markDirty, saveHistory, setNodes])
+
+  /** Delete a table together with every relationship attached to it. */
+  const deleteTable = useCallback((tableId: string) => {
+    if (!editable) return
+    const table = nodesRef.current.find((node) => node.id === tableId)
+    if (!table) return
+    saveHistory()
+    markDirty()
+    const nextSelected = selectedId === tableId
+      ? (nodesRef.current.find((node) => node.id !== tableId)?.id ?? '')
+      : selectedId
+    setNodes((current) => current
+      .filter((node) => node.id !== tableId)
+      .map((node) => ({ ...node, selected: node.id === nextSelected })))
+    setEdges((current) => current.filter((edge) => edge.source !== tableId && edge.target !== tableId))
+    setSelectedId(nextSelected)
+    onToast(t('toast.tableRemoved', { name: table.data.name }))
+  }, [editable, markDirty, onToast, saveHistory, selectedId, setEdges, setNodes, t])
+
+  /** Edit one column: name, type or key flags. Renaming also re-anchors the wires on that row. */
+  const updateColumn = useCallback((tableId: string, index: number, patch: Partial<Column>) => {
+    if (!editable) return
+    const table = nodesRef.current.find((node) => node.id === tableId)
+    const column = table?.data.columns[index]
+    if (!table || !column) return
+    const requestedName = patch.name?.trim()
+    if (patch.name !== undefined && !requestedName) return
+    if (requestedName && requestedName !== column.name
+      && table.data.columns.some((item, position) => position !== index && item.name.toLowerCase() === requestedName.toLowerCase())) {
+      onToast(t('toast.duplicateColumn'))
+      return
+    }
+    const nextPatch: Partial<Column> = requestedName ? { ...patch, name: requestedName } : patch
+    saveHistory()
+    markDirty()
+    setNodes((current) => current.map((node) => node.id !== tableId ? node : {
+      ...node,
+      data: {
+        ...node.data,
+        columns: node.data.columns.map((item, position) => (position === index ? { ...item, ...nextPatch } : item)),
+      },
+    }))
+    if (nextPatch.name && nextPatch.name !== column.name) {
+      const sourceFrom = columnHandleId('source', column.name)
+      const sourceTo = columnHandleId('source', nextPatch.name)
+      const targetFrom = columnHandleId('target', column.name)
+      const targetTo = columnHandleId('target', nextPatch.name)
+      setEdges((current) => current.map((edge) => {
+        const sourceHandle = edge.source === tableId && edge.sourceHandle === sourceFrom ? sourceTo : edge.sourceHandle
+        const targetHandle = edge.target === tableId && edge.targetHandle === targetFrom ? targetTo : edge.targetHandle
+        if (sourceHandle === edge.sourceHandle && targetHandle === edge.targetHandle) return edge
+        return { ...edge, sourceHandle, targetHandle }
+      }))
+    }
+  }, [editable, markDirty, onToast, saveHistory, setEdges, setNodes, t])
+
+  /** Delete a column and re-point the wires that were anchored to it. */
+  const deleteColumn = useCallback((tableId: string, index: number) => {
+    if (!editable) return
+    const table = nodesRef.current.find((node) => node.id === tableId)
+    const column = table?.data.columns[index]
+    if (!table || !column) return
+    const remaining = table.data.columns.filter((_, position) => position !== index)
+    if (remaining.length === 0) {
+      onToast(t('toast.lastColumn'))
+      return
+    }
+    saveHistory()
+    markDirty()
+    const nextNodes = nodesRef.current.map((node) => node.id === tableId
+      ? { ...node, data: { ...node.data, columns: remaining } }
+      : node)
+    setNodes(nextNodes)
+    setEdges((current) => current.map((edge) => {
+      let next = edge
+      if (edge.source === tableId && parseHandleId(edge.sourceHandle)?.column === column.name) {
+        const handle = resolveColumnHandleId(nextNodes, tableId, 'source')
+        if (handle) next = { ...next, sourceHandle: handle }
+      }
+      if (edge.target === tableId && parseHandleId(edge.targetHandle)?.column === column.name) {
+        const handle = resolveColumnHandleId(nextNodes, tableId, 'target')
+        if (handle) next = { ...next, targetHandle: handle }
+      }
+      return next
+    }))
+    onToast(t('toast.columnRemoved'))
+  }, [editable, markDirty, onToast, saveHistory, setEdges, setNodes, t])
+
+  /** Edit the cardinality of an existing relationship. */
+  const updateRelationship = useCallback((edgeId: string, cardinality: string) => {
+    if (!editable) return
+    saveHistory()
+    markDirty()
+    setEdges((current) => current.map((edge) => (edge.id === edgeId ? { ...edge, label: cardinality } : edge)))
+    onToast(t('toast.relUpdated'))
+  }, [editable, markDirty, onToast, saveHistory, setEdges, t])
+
   const edgeActions = useMemo(() => (editable ? { onDelete: deleteEdge } : {}), [deleteEdge, editable])
 
-  const importSql = useCallback(async (file?: File) => {
-    if (!file) return
+  /** Build a project out of SQL, whatever way it arrived (paste, file, library). */
+  const importSqlText = useCallback((sql: string, sourceName: string) => {
     try {
-      const sql = await file.text()
       const parsedDbms = detectDbms(sql)
       const parsed = parseSql(sql, parsedDbms)
       if (parsed.model.tables.length === 0) {
@@ -458,15 +691,16 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
         return
       }
       const model = normalizeParsedModel(parsed.model)
-      const name = file.name.replace(/\.sql$/i, '') || `Imported ${DBMS_INFO[parsedDbms].label}`
+      const name = sourceName.replace(/\.sql$/i, '') || `Imported ${DBMS_INFO[parsedDbms].label}`
       const { project } = createProject({
         name,
         dbms: parsedDbms,
         model,
         origin: 'import',
-        label: `Imported from ${file.name}`,
+        label: `Imported from ${sourceName}`,
         note: parsed.warnings.length ? parsed.warnings.join(' ') : undefined,
       })
+      setImportOpen(false)
       onToast(t('dz.importedProject', { name: project.name, count: model.tables.length }))
     } catch (error) {
       onToast(t('dz.importFailed', { message: error instanceof Error ? error.message : String(error) }))
@@ -484,16 +718,15 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     onToast(t('toast.sqlDownloaded'))
   }, [activeProject.name, generatedSql, onToast, t])
 
-  const autoLayout = useCallback(() => {
+  /** Flip auto layout on/off. Turning it on re-arranges the cards and re-routes every wire. */
+  const toggleAutoLayout = useCallback(() => {
     if (!editable) return
+    const next = !autoLayout
     saveHistory()
     markDirty()
-    void (async () => {
-      const laidOut = await layoutWithElk(nodes, edges, 'RIGHT')
-      setNodes(laidOut)
-      window.setTimeout(() => fitView({ padding: 0.2, duration: 250 }), 30)
-    })()
-  }, [editable, edges, fitView, markDirty, nodes, saveHistory, setNodes])
+    setAutoLayout(next)
+    onToast(next ? t('toast.autoLayoutOn') : t('toast.autoLayoutOff'))
+  }, [autoLayout, editable, markDirty, onToast, saveHistory, setAutoLayout, t])
 
   const saveVersion = useCallback(() => {
     const result = addProjectVersion(activeProject.id, liveModel, {
@@ -524,8 +757,17 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
     [liveModel, t],
   )
   const onNodeDragStart = useCallback(() => {
-    if (editable) saveHistory()
-  }, [editable, saveHistory])
+    if (!editable) return
+    saveHistory()
+    if (autoLayout) {
+      // The user takes over the arrangement: stop the engine from snapping the cards back.
+      setAutoLayout(false)
+      onToast(t('toast.manualLayout'))
+    }
+    markDirty()
+    // Routes computed for the previous positions are no longer valid; the live router takes over.
+    setEdges((current) => (current.some((edge) => edge.data?.route) ? current.map((edge) => withRoute(edge)) : current))
+  }, [autoLayout, editable, markDirty, onToast, saveHistory, setAutoLayout, setEdges, t])
 
   useEffect(() => {
     const fkColumns = new Set(liveModel.tables.flatMap((table) => table.foreignKeys.flatMap((fk) => fk.columns.map((name) => name.toLowerCase()))))
@@ -597,8 +839,7 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
           </div>
         </div>
         <div className="page-heading-actions">
-          <button type="button" className="button button-secondary" onClick={() => importRef.current?.click()}><FileUp size={15} /> {t('dz.importSql')}</button>
-          <input ref={importRef} className="visually-hidden" type="file" accept=".sql,text/plain" onChange={(event) => { void importSql(event.target.files?.[0]); event.currentTarget.value = '' }} />
+          <button type="button" className="button button-secondary" onClick={() => setImportOpen(true)}><FileUp size={15} /> {t('dz.importSql')}</button>
           <button type="button" className="button button-secondary" onClick={saveVersion}><Save size={15} /> {t('dz.saveVersion')}</button>
           <button type="button" className="button button-secondary" onClick={openSqlPreview}><Code2 size={15} /> {t('dz.generateSql')}</button>
           <button type="button" className="button button-secondary" onClick={onOpenConverter}><Sparkles size={15} /> {t('dz.openConverter')}</button>
@@ -630,7 +871,16 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
           <button type="button" className="tool-button" title={t('dz.zoomIn')} aria-label={t('dz.zoomIn')} onClick={() => zoomIn()}><Plus size={15} /></button>
         </div>
         <span className="toolbar-divider" />
-        <button type="button" className="tool-action" disabled={!editable} onClick={autoLayout}><LayoutGrid size={15} /> {t('dz.autoLayout')}</button>
+        <button
+          type="button"
+          className={`tool-action ${autoLayout ? 'tool-action-active' : ''}`}
+          disabled={!editable}
+          aria-pressed={autoLayout}
+          title={autoLayout ? t('dz.autoLayoutOn') : t('dz.autoLayoutOff')}
+          onClick={toggleAutoLayout}
+        >
+          <LayoutGrid size={15} /> {t('dz.autoLayout')}
+        </button>
         <span className="toolbar-divider" />
         <button type="button" className="tool-action" disabled={!editable} onClick={addTable}><Plus size={15} /> {t('dz.addTable')}</button>
         <button type="button" className="tool-action" disabled={!editable} onClick={requestRelationship}><GitBranch size={15} /> {t('dz.addRelationship')}</button>
@@ -638,6 +888,27 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
         <button type="button" className="tool-button history-disabled" title={t('dz.undo')} aria-label={t('dz.undo')} disabled={!editable || past.length === 0} onClick={undo}><Undo2 size={15} /></button>
         <button type="button" className="tool-button history-disabled" title={t('dz.redo')} aria-label={t('dz.redo')} disabled={!editable || future.length === 0} onClick={redo}><Redo2 size={15} /></button>
         <span className="toolbar-divider toolbar-end-divider" />
+        {/* Xuất cả sơ đồ (kể cả phần nằm ngoài khung nhìn): dựng lại từ dữ liệu, không chụp màn hình. */}
+        <ExportMenu
+          disabled={flowNodes.length === 0}
+          onToast={onToast}
+          getSource={() => ({
+            title: `${activeProject.name} · ${t(VIEW_KEYS[view].full)}`,
+            filename: `${slugifyFilename(activeProject.name)}-${view}`,
+            diagram: () =>
+              buildDiagramSvg(
+                flowNodes as Parameters<typeof buildDiagramSvg>[0],
+                flowEdges.map((edge) => ({
+                  id: edge.id,
+                  source: edge.source,
+                  target: edge.target,
+                  label: typeof edge.label === 'string' ? edge.label : undefined,
+                  data: { route: edge.data?.route },
+                })),
+                document.documentElement.dataset.theme === 'dark',
+              ),
+          })}
+        />
         <button type="button" className="tool-button" onClick={onToggleDetail} title={detailOpen ? t('dz.hideDetails') : t('dz.showDetails')} aria-label={detailOpen ? t('dz.hideDetails') : t('dz.showDetails')}>{detailOpen ? <X size={15} /> : <Eye size={15} />}</button>
       </div>
 
@@ -684,7 +955,23 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
             <CircleHelp size={13} /> {editable ? <>{t('dz.hintDrag')} <span>·</span> {t('dz.hintConnect')} <span>·</span> {t('dz.hintZoom')}</> : t('model.view.readOnlyHint', { view: t(VIEW_KEYS[view].short) })}
           </div>
         </section>
-        {detailOpen && editable && <DetailPanel table={selectedTable} edges={edges} onClose={onToggleDetail} onAddColumn={addColumn} onAddRelationship={requestRelationship} />}
+        {detailOpen && editable && (
+          <DetailPanel
+            table={selectedTable}
+            nodes={nodes}
+            edges={edges}
+            onClose={onToggleDetail}
+            onAddColumn={addColumn}
+            onAddRelationship={requestRelationship}
+            onRenameTable={renameTable}
+            onDescribeTable={describeTable}
+            onDeleteTable={deleteTable}
+            onUpdateColumn={updateColumn}
+            onDeleteColumn={deleteColumn}
+            onUpdateRelationship={updateRelationship}
+            onDeleteRelationship={deleteEdge}
+          />
+        )}
       </div>
       {showSql && (
         <SqlPreview
@@ -708,6 +995,14 @@ function DesignerWorkspace({ detailOpen, onToggleDetail, onToast, onContextChang
         onClose={() => setRelationshipOpen(false)}
         onCreate={addRelationship}
       />}
+      {importOpen && (
+        <SqlImportDialog
+          onClose={() => setImportOpen(false)}
+          onImport={importSqlText}
+          onOpenLibrary={onOpenLibrary}
+          onToast={onToast}
+        />
+      )}
     </div>
   )
 }

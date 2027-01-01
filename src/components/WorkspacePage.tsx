@@ -1,6 +1,8 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
+import type { Monaco } from '@monaco-editor/react'
 import {
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   BookOpen,
@@ -11,7 +13,6 @@ import {
   Clock3,
   Code2,
   Database,
-  Download,
   FileText,
   FlaskConical,
   Gauge,
@@ -25,11 +26,92 @@ import {
   Table2,
   Zap,
 } from 'lucide-react'
+import { useUserAuth } from '../auth/UserAuth'
 import { useI18n } from '../i18n'
-import type { PageId } from './Sidebar'
+import { useCurrentAccount } from '../lib/library/store'
+import { DBMS_INFO } from '../model/dbms'
+import { getProjectCurrentVersion, getProjectModel, setActiveProject, useConversionStore } from '../model/projectStore'
+import { slugifyFilename } from '../lib/export'
+import type { PageId } from '../nav'
+import { ExportMenu } from './ExportMenu'
+import { SqlSourceBar } from './SqlSourceBar'
 
 const Editor = lazy(() => import('@monaco-editor/react'))
 export const defaultSqlQuery = 'SELECT\n  u.full_name,\n  COUNT(o.id) AS total_orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nGROUP BY u.id, u.full_name\nORDER BY total_orders DESC\nLIMIT 10;'
+
+/* Monaco paints syntax tokens with inline styles, so it cannot read `var(--token)`.
+   The two editor themes therefore mirror the token palette as literals (see
+   DESIGN_SYSTEM.md §13) — the built-in `vs` theme colours SQL operators #778899,
+   which is only 3.64:1 on the editor surface at 13px. */
+function defineEditorThemes(monaco: Monaco) {
+  monaco.editor.defineTheme('docsql-light', {
+    base: 'vs',
+    inherit: true,
+    rules: [
+      { token: 'comment', foreground: '6b6780', fontStyle: 'italic' },
+      { token: 'keyword', foreground: '2a5aa8' },
+      { token: 'operator', foreground: '5e5a78' },
+      /* Monaco's built-in themes pin `operator.sql` to #778899 (3.56:1 at 13px),
+         `predefined.sql` to #c700c7 and `string.sql` to #ff0000, and a rule with a
+         language suffix beats the generic one — so all three are named explicitly. */
+      { token: 'operator.sql', foreground: '5e5a78' },
+      { token: 'delimiter', foreground: '5e5a78' },
+      { token: 'string', foreground: '0f6a54' },
+      { token: 'string.sql', foreground: '0f6a54' },
+      { token: 'predefined.sql', foreground: '5a45b8' },
+      { token: 'number', foreground: '9c6413' },
+      { token: 'predefined', foreground: '5a45b8' },
+      { token: 'type', foreground: '5a45b8' },
+      { token: 'identifier', foreground: '242033' },
+    ],
+    colors: {
+      'editor.background': '#fdfcff',
+      'editor.foreground': '#242033',
+      'editorLineNumber.foreground': '#6b6780',
+      'editorLineNumber.activeForeground': '#242033',
+      'editor.lineHighlightBackground': '#f8f5fe',
+      'editor.selectionBackground': '#fbe9e3',
+      'editor.inactiveSelectionBackground': '#f8f5fe',
+      'editorCursor.foreground': '#b2452f',
+      'editorIndentGuide.background1': '#e8e4f0',
+      'editorGutter.background': '#fdfcff',
+      'editorWidget.background': '#ffffff',
+      'scrollbarSlider.background': '#e8e4f0',
+    },
+  })
+  monaco.editor.defineTheme('docsql-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: 'comment', foreground: '9a94b2', fontStyle: 'italic' },
+      { token: 'keyword', foreground: '86b6f0' },
+      { token: 'operator', foreground: 'b9b3ce' },
+      { token: 'operator.sql', foreground: 'b9b3ce' },
+      { token: 'delimiter', foreground: 'b9b3ce' },
+      { token: 'string', foreground: '7bd9c5' },
+      { token: 'string.sql', foreground: '7bd9c5' },
+      { token: 'predefined.sql', foreground: 'b4a6ff' },
+      { token: 'number', foreground: 'f5bc6e' },
+      { token: 'predefined', foreground: 'b4a6ff' },
+      { token: 'type', foreground: 'b4a6ff' },
+      { token: 'identifier', foreground: 'f3effc' },
+    ],
+    colors: {
+      'editor.background': '#1b1626',
+      'editor.foreground': '#f3effc',
+      'editorLineNumber.foreground': '#9a94b2',
+      'editorLineNumber.activeForeground': '#f3effc',
+      'editor.lineHighlightBackground': '#241e33',
+      'editor.selectionBackground': '#3a2d5c',
+      'editor.inactiveSelectionBackground': '#2c2440',
+      'editorCursor.foreground': '#ee927d',
+      'editorIndentGuide.background1': '#322a46',
+      'editorGutter.background': '#1b1626',
+      'editorWidget.background': '#1f1a2b',
+      'scrollbarSlider.background': '#322a46',
+    },
+  })
+}
 
 type WorkspacePageProps = {
   page: PageId
@@ -37,77 +119,236 @@ type WorkspacePageProps = {
   onToast: (message: string) => void
   query: string
   onQueryChange: (value: string) => void
+  /** The SQL library dialog lives in `App` so every page and the topbar share it. */
+  onOpenLibrary: () => void
+  /** Lets the overview hand off to another workspace page (shortcuts, recents). */
+  onNavigate: (page: PageId) => void
+  /** Mở form tạo dự án mới ở trang Dự án. */
+  onCreateProject?: () => void
 }
 
-export function WorkspacePage({ page, dark, onToast, query, onQueryChange }: WorkspacePageProps) {
-  if (page === 'dashboard') return <Dashboard />
-  if (page === 'playground') return <SqlPlayground dark={dark} onToast={onToast} query={query} onQueryChange={onQueryChange} />
+export function WorkspacePage({ page, dark, onToast, query, onQueryChange, onOpenLibrary, onNavigate, onCreateProject }: WorkspacePageProps) {
+  if (page === 'dashboard') return <Dashboard onNavigate={onNavigate} onCreateProject={onCreateProject} />
+  if (page === 'playground') {
+    return <SqlPlayground dark={dark} onToast={onToast} query={query} onQueryChange={onQueryChange} onOpenLibrary={onOpenLibrary} />
+  }
   if (page === 'simulator') return <DataSimulator onToast={onToast} />
   if (page === 'analyzer') return <Analyzer onToast={onToast} />
   return <Documentation onToast={onToast} />
 }
 
-function Dashboard() {
-  const { t } = useI18n()
+/** Initials for a project avatar, e.g. "E-commerce Database" → "ED". */
+function projectInitials(name: string): string {
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (words.length === 0) return '—'
+  return words.slice(0, 2).map((word) => word[0]!.toUpperCase()).join('')
+}
+
+/** Writes a probe key: false means this browser cannot persist the workspace. */
+function probeLocalStorage(): boolean {
+  try {
+    const probe = 'docsql.probe'
+    window.localStorage.setItem(probe, '1')
+    window.localStorage.removeItem(probe)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function Dashboard({ onNavigate, onCreateProject }: { onNavigate: (page: PageId) => void; onCreateProject?: () => void }) {
+  const { t, lang } = useI18n()
+  const store = useConversionStore()
+  const { status, user } = useUserAuth()
+
+  // Every figure reads the real workspace store — nothing here is invented.
+  const projects = [...store.projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const activeProject = projects.find((project) => project.id === store.activeProjectId) ?? projects[0]
+  const tableCount = projects.reduce(
+    (total, project) => total + getProjectCurrentVersion(project).model.tables.length,
+    0,
+  )
+  const versionCount = projects.reduce((total, project) => total + project.versions.length, 0)
+  const localReady = probeLocalStorage()
+
+  const stampFormat = new Intl.DateTimeFormat(lang === 'vi' ? 'vi-VN' : 'en-GB', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const formatStamp = (iso: string) => {
+    const date = new Date(iso)
+    return Number.isNaN(date.getTime()) ? '—' : stampFormat.format(date)
+  }
+
   const metrics = [
-    { title: t('db.m1'), value: '12', delta: t('db.m1d'), icon: Database, tone: 'mint' },
-    { title: t('db.m2'), value: '48', delta: t('db.m2d'), icon: Table2, tone: 'blue' },
-    { title: t('db.m3'), value: '1,284', delta: t('db.m3d'), icon: Zap, tone: 'amber' },
-    { title: t('db.m4'), value: '36', delta: t('db.m4d'), icon: Sparkles, tone: 'violet' },
+    {
+      title: t('db.m1'),
+      value: String(projects.length),
+      note: t('db.m1d', { active: activeProject ? activeProject.name : '—' }),
+      icon: Database,
+      tone: 'mint',
+    },
+    { title: t('db.m2'), value: String(tableCount), note: t('db.m2d'), icon: Table2, tone: 'blue' },
+    { title: t('db.m3'), value: String(versionCount), note: t('db.m3d'), icon: Zap, tone: 'amber' },
+    { title: t('db.m4'), value: String(store.conversions.length), note: t('db.m4d'), icon: Sparkles, tone: 'violet' },
   ]
-  const projects: Array<[string, string, string, string]> = [
-    ['E-commerce Database', t('db.p1meta'), t('db.p1time'), 'EC'],
-    ['Customer Insights', t('db.p2meta'), t('db.yesterday'), 'CI'],
-    ['Inventory Tracker', t('db.p3meta'), t('db.p3time'), 'IT'],
+
+  const activity = [
+    ...projects.map((project) => {
+      const version = getProjectCurrentVersion(project)
+      return {
+        key: `version-${project.id}-${version.id}`,
+        icon: <GitBranch size={14} />,
+        title: t('db.actVersion', { number: version.number, name: project.name }),
+        detail: DBMS_INFO[version.dbms].label,
+        at: version.createdAt,
+      }
+    }),
+    ...store.conversions.map((conversion) => ({
+      key: `conversion-${conversion.id}`,
+      icon: <ArrowLeftRight size={14} />,
+      title: t('db.actConversion', { source: conversion.sourceName, target: conversion.targetName }),
+      detail: `${DBMS_INFO[conversion.sourceDbms].label} → ${DBMS_INFO[conversion.targetDbms].label}`,
+      at: conversion.createdAt,
+    })),
   ]
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 5)
+
+  const accountLine =
+    status === 'authenticated' && user ? t('db.connSignedIn', { name: user.displayName }) : t('db.connSignedOut')
+  const serverLine =
+    status === 'loading'
+      ? t('db.connServerLoading')
+      : status === 'unavailable'
+        ? t('db.connServerOff')
+        : t('db.connServerOk')
+
   return (
-    <div className="standard-page">
-      <PageIntro
-        eyebrow={t('db.eyebrow')}
-        title={t('db.title')}
-        subtitle={t('db.subtitle')}
-        action={<button type="button" className="button button-primary"><Plus size={15} /> {t('db.newProject')}</button>}
-      />
-      <div className="metric-grid">
-        {metrics.map(({ title, value, delta, icon: Icon, tone }) => (
-          <section className="metric-card" key={title}>
-            <div className={`metric-icon metric-${tone}`}><Icon size={17} /></div>
-            <span className="metric-label">{title}</span>
-            <strong className="metric-value">{value}</strong>
-            <span className="metric-delta"><ArrowUpRight size={13} /> {delta}</span>
+    <div className="standard-page dashboard-page">
+      <PageBar title={user ? t('db.greeting', { name: user.displayName }) : t('db.greetingAnon')}>
+        <button type="button" className="button button-primary" onClick={() => (onCreateProject ? onCreateProject() : onNavigate('projects'))}>
+          <Plus size={15} /> {t('db.newProject')}
+        </button>
+      </PageBar>
+      <div className="stat-strip">
+        {metrics.map(({ title, value, note, icon: Icon, tone }) => (
+          <section className="stat-cell" key={title}>
+            <span className={`stat-icon metric-${tone}`}><Icon size={15} /></span>
+            <span className="stat-label">{title}</span>
+            <strong className="stat-value">{value}</strong>
+            <span className="stat-note">{note}</span>
           </section>
         ))}
       </div>
       <div className="dashboard-columns">
         <section className="surface-card projects-card">
           <div className="section-heading">
-            <div><h2>{t('db.recent')}</h2><p>{t('db.recentSub')}</p></div>
-            <button type="button" className="text-button">{t('db.viewAll')} <ArrowRight size={14} /></button>
+            <div><h2>{t('db.recent')}</h2></div>
+            <button type="button" className="text-button" onClick={() => onNavigate('projects')}>
+              {t('db.viewAll')} <ArrowRight size={14} />
+            </button>
           </div>
-          <div className="project-list">
-            {projects.map(([name, meta, time, initials], index) => (
-              <button type="button" className="project-list-row" key={name}>
-                <span className={`project-avatar project-avatar-${index}`}>{initials}</span>
-                <span className="project-row-copy"><strong>{name}</strong><span>{meta}</span></span>
-                <span className="project-row-time">{time}</span>
-                <ArrowRight size={15} className="row-arrow" />
-              </button>
-            ))}
-          </div>
+          {projects.length === 0 ? (
+            <div className="result-empty">
+              <div className="result-empty-icon"><Table2 size={16} /></div>
+              <strong>{t('db.noProjects')}</strong>
+              <span>{t('db.noProjectsHint')}</span>
+            </div>
+          ) : (
+            <div className="project-list">
+              {projects.slice(0, 4).map((project, index) => (
+                <button
+                  type="button"
+                  className="project-list-row"
+                  key={project.id}
+                  aria-label={t('db.openProject', { name: project.name })}
+                  onClick={() => {
+                    setActiveProject(project.id)
+                    onNavigate('designer')
+                  }}
+                >
+                  <span className={`project-avatar project-avatar-${index % 3}`}>
+                    {projectInitials(project.name)}
+                  </span>
+                  <span className="project-row-copy">
+                    <strong>{project.name}</strong>
+                    <span>
+                      {t('db.projectMeta', {
+                        versions: project.versions.length,
+                        dbms: DBMS_INFO[project.dbms].label,
+                      })}
+                    </span>
+                  </span>
+                  <span className="project-row-time">{formatStamp(project.updatedAt)}</span>
+                  <ArrowRight size={15} className="row-arrow" />
+                </button>
+              ))}
+            </div>
+          )}
         </section>
-        <section className="surface-card activity-card">
-          <div className="section-heading">
-            <div><h2>{t('db.activity')}</h2><p>{t('db.activitySub')}</p></div>
-            <button type="button" className="icon-button" aria-label={t('db.activityOptions')}><Clock3 size={16} /></button>
-          </div>
-          <div className="activity-list">
-            <ActivityItem icon={<Table2 size={14} />} title={t('db.a1')} detail="E-commerce Database" time="10:42" />
-            <ActivityItem icon={<Sparkles size={14} />} title={t('db.a2')} detail="Customer Insights" time={t('db.yesterday')} />
-            <ActivityItem icon={<Code2 size={14} />} title={t('db.a3')} detail="Inventory Tracker" time={t('db.yesterday')} />
-          </div>
-        </section>
+        <div className="dashboard-side">
+          <section className="surface-card activity-card">
+            <div className="section-heading">
+              <div><h2>{t('db.activity')}</h2><p>{t('db.activitySub')}</p></div>
+            </div>
+            {activity.length === 0 ? (
+              <div className="result-empty">
+                <div className="result-empty-icon"><Clock3 size={16} /></div>
+                <strong>{t('db.noActivity')}</strong>
+                <span>{t('db.noProjectsHint')}</span>
+              </div>
+            ) : (
+              <div className="activity-list">
+                {activity.map((item) => (
+                  <ActivityItem
+                    key={item.key}
+                    icon={item.icon}
+                    title={item.title}
+                    detail={item.detail}
+                    time={formatStamp(item.at)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+          <section className="surface-card connection-card">
+            <div className="section-heading">
+              <div><h2>{t('db.connection')}</h2></div>
+            </div>
+            <div className="connection-list">
+              <ConnectionRow
+                tone={localReady ? 'on' : 'off'}
+                label={t('db.connLocal')}
+                value={localReady ? t('db.connLocalOk') : t('db.connLocalOff')}
+              />
+              <ConnectionRow
+                tone={status === 'authenticated' ? 'on' : 'off'}
+                label={t('db.connAccount')}
+                value={accountLine}
+              />
+              <ConnectionRow
+                tone={status === 'loading' ? 'idle' : status === 'unavailable' ? 'off' : 'on'}
+                label={t('db.connServer')}
+                value={serverLine}
+              />
+            </div>
+          </section>
+        </div>
       </div>
-      <div className="demo-note"><span className="info-dot" /> {t('db.demoNote')}</div>
+    </div>
+  )
+}
+
+function ConnectionRow({ tone, label, value }: { tone: 'on' | 'off' | 'idle'; label: string; value: string }) {
+  // Trạng thái luôn có chữ đi kèm; màu chỉ là lớp nhắc thêm (WCAG 1.4.1).
+  return (
+    <div className="connection-row">
+      <span className={`connection-dot connection-${tone}`} aria-hidden="true" />
+      <span className="connection-label">{label}</span>
+      <strong className="connection-value">{value}</strong>
     </div>
   )
 }
@@ -116,32 +357,49 @@ function ActivityItem({ icon, title, detail, time }: { icon: React.ReactNode; ti
   return <div className="activity-item"><div className="activity-icon">{icon}</div><div className="activity-copy"><strong>{title}</strong><span>{detail}</span></div><time>{time}</time></div>
 }
 
-function SqlPlayground({ dark, onToast, query, onQueryChange }: { dark: boolean; onToast: (message: string) => void; query: string; onQueryChange: (value: string) => void }) {
+function SqlPlayground({ dark, onToast, query, onQueryChange, onOpenLibrary }: { dark: boolean; onToast: (message: string) => void; query: string; onQueryChange: (value: string) => void; onOpenLibrary: () => void }) {
   const { t } = useI18n()
   const [tab, setTab] = useState<'results' | 'messages'>('results')
+  const account = useCurrentAccount()
+  const store = useConversionStore()
+  const activeProject = store.projects.find((project) => project.id === store.activeProjectId) ?? store.projects[0]
+  const editorRef = useRef<HTMLDivElement>(null)
   return (
     <div className="standard-page playground-page">
-      <PageIntro
-        eyebrow={t('pg.eyebrow')}
-        title={t('pg.title')}
-        subtitle={t('pg.subtitle')}
-        action={<span className="connection-badge"><i /> {t('pg.noDb')}</span>}
-      />
+      <PageBar title={t('pg.title')}>
+        <span className="connection-badge"><i /> {t('pg.noDb')}</span>
+      </PageBar>
       <div className="playground-layout">
-        <section className="playground-main surface-card">
+        <section className="playground-main surface-card" ref={editorRef}>
           <div className="query-toolbar">
-            <div className="query-database"><Database size={15} /><span>E-commerce Database</span><ChevronDown size={14} /></div>
+            <div className="query-database"><Database size={15} /><span>{activeProject.name}</span><ChevronDown size={14} /></div>
             <div className="toolbar-spacer" />
+            <ExportMenu
+              onToast={onToast}
+              getSource={() => ({
+                title: `${activeProject.name} · ${t('pg.title')}`,
+                filename: `${slugifyFilename(activeProject.name)}-query`,
+                element: editorRef.current,
+              })}
+            />
             <button type="button" className="button button-quiet" onClick={() => onQueryChange('')}><RefreshCw size={14} /> {t('pg.clear')}</button>
             <button type="button" className="button button-quiet" onClick={() => onQueryChange(query.trim())}><Braces size={14} /> {t('pg.format')}</button>
             <button type="button" className="button button-primary" onClick={() => onToast(t('pg.runToast'))}><Play size={14} fill="currentColor" /> {t('pg.run')}</button>
           </div>
+          <SqlSourceBar
+            sql={query}
+            signedInAs={account ? account.displayName : null}
+            onQueryChange={onQueryChange}
+            onToast={onToast}
+            onOpenLibrary={onOpenLibrary}
+          />
           <div className="monaco-wrap">
             <Suspense fallback={<div className="editor-loading">{t('pg.loading')}</div>}>
               <Editor
                 height="100%"
                 language="sql"
-                theme={dark ? 'vs-dark' : 'vs'}
+                theme={dark ? 'docsql-dark' : 'docsql-light'}
+                beforeMount={defineEditorThemes}
                 value={query}
                 onChange={(value) => onQueryChange(value ?? '')}
                 options={{ minimap: { enabled: false }, fontSize: 13, fontFamily: 'JetBrains Mono, Consolas, monospace', lineNumbers: 'on', scrollBeyondLastLine: false, wordWrap: 'on', padding: { top: 16 }, automaticLayout: true, renderLineHighlight: 'gutter' }}
@@ -166,10 +424,18 @@ function SqlPlayground({ dark, onToast, query, onQueryChange }: { dark: boolean;
             <div><h2>{t('pg.explorer')}</h2><span>{t('pg.explorerSub')}</span></div>
             <button type="button" className="icon-button" aria-label={t('pg.searchSchema')}><Search size={16} /></button>
           </div>
-          <div className="explorer-db"><Database size={15} /><strong>e_commerce</strong><ChevronDown size={14} /></div>
+          <div className="explorer-db"><Database size={15} /><strong>{activeProject.name}</strong><ChevronDown size={14} /></div>
           <div className="explorer-tree">
-            {['users', 'products', 'orders', 'order_items', 'payments'].map((table) => (
-              <button type="button" key={table} className="tree-item"><ChevronDown size={13} /><Table2 size={14} /><span>{table}</span></button>
+            {getProjectModel(activeProject).tables.map((table) => (
+              <button
+                type="button"
+                key={table.id}
+                className="tree-item"
+                onClick={() => onQueryChange(`SELECT *\nFROM ${table.name}\nLIMIT 100;`)}
+                title={`SELECT * FROM ${table.name}`}
+              >
+                <ChevronDown size={13} /><Table2 size={14} /><span>{table.name}</span>
+              </button>
             ))}
           </div>
           <div className="explorer-hint"><Database size={16} /><span>{t('pg.explorerHint')}</span></div>
@@ -181,22 +447,22 @@ function SqlPlayground({ dark, onToast, query, onQueryChange }: { dark: boolean;
 function DataSimulator({ onToast }: { onToast: (message: string) => void }) {
   const { t } = useI18n()
   const [rows, setRows] = useState('100')
+  const store = useConversionStore()
+  const activeProject = store.projects.find((project) => project.id === store.activeProjectId) ?? store.projects[0]
+  const tables = getProjectModel(activeProject).tables
   return (
     <div className="standard-page">
-      <PageIntro
-        eyebrow={t('sim.eyebrow')}
-        title={t('sim.title')}
-        subtitle={t('sim.subtitle')}
-        action={<span className="connection-badge"><i /> {t('sim.localPreview')}</span>}
-      />
+      <PageBar title={t('sim.title')}>
+        <span className="connection-badge"><i /> {t('sim.localPreview')}</span>
+      </PageBar>
       <div className="simulator-layout">
         <section className="surface-card simulator-form">
           <div className="section-heading">
             <div><h2>{t('sim.setup')}</h2><p>{t('sim.setupSub')}</p></div>
             <div className="step-count">01 <span>/ 03</span></div>
           </div>
-          <label className="form-field"><span>{t('sim.project')}</span><div className="select-wrap"><Database size={15} /><select defaultValue="E-commerce Database"><option>E-commerce Database</option><option>Customer Insights</option><option>Inventory Tracker</option></select><ChevronDown size={14} /></div></label>
-          <label className="form-field"><span>{t('sim.targetTable')}</span><div className="select-wrap"><Table2 size={15} /><select defaultValue="orders"><option>orders</option><option>users</option><option>products</option><option>order_items</option><option>payments</option></select><ChevronDown size={14} /></div></label>
+          <label className="form-field"><span>{t('sim.project')}</span><div className="select-wrap"><Database size={15} /><select value={activeProject.id} onChange={(event) => setActiveProject(event.target.value)}>{store.projects.map((project) => (<option key={project.id} value={project.id}>{project.name}</option>))}</select><ChevronDown size={14} /></div></label>
+          <label className="form-field"><span>{t('sim.targetTable')}</span><div className="select-wrap"><Table2 size={15} /><select defaultValue={tables[0]?.name}>{tables.map((table) => (<option key={table.id} value={table.name}>{table.name}</option>))}</select><ChevronDown size={14} /></div></label>
           <label className="form-field"><span>{t('sim.records')}</span><div className="input-wrap"><input type="number" min="1" max="10000" value={rows} onChange={(event) => setRows(event.target.value)} /><span>{t('sim.rows')}</span></div><small>{t('sim.rowsHint')}</small></label>
           <div className="form-field">
             <span>{t('sim.method')}</span>
@@ -239,12 +505,9 @@ function Analyzer({ onToast }: { onToast: (message: string) => void }) {
   const { t } = useI18n()
   return (
     <div className="standard-page">
-      <PageIntro
-        eyebrow={t('an.eyebrow')}
-        title={t('an.title')}
-        subtitle={t('an.subtitle')}
-        action={<button type="button" className="button button-primary" onClick={() => onToast(t('an.analyzeToast'))}><Sparkles size={15} /> {t('an.analyze')}</button>}
-      />
+      <PageBar title={t('an.title')}>
+        <button type="button" className="button button-primary" onClick={() => onToast(t('an.analyzeToast'))}><Sparkles size={15} /> {t('an.analyze')}</button>
+      </PageBar>
       <div className="analysis-overview">
         <section className="health-card surface-card">
           <div className="health-ring"><strong>86</strong><span>/ 100</span></div>
@@ -303,59 +566,54 @@ function AnalysisRow({ title, detail, warning = false }: { title: string; detail
 }
 function Documentation({ onToast }: { onToast: (message: string) => void }) {
   const { t } = useI18n()
-  const exportMarkdown = () => {
-    const markdown = '# E-commerce Database\n\n## Overview\nA relational schema for a small online store.\n\n## Tables\n- users — Customer accounts and profile details.\n- products — Products available in the online store.\n- orders — Customer orders and their current status.\n- order_items — Line items that make up an order.\n- payments — Payment attempts associated with an order.\n\n## Relationships\n- users 1:N orders\n- orders 1:N order_items\n- products 1:N order_items\n- orders 1:1 payments\n'
-    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'e-commerce-database.md'
-    link.click()
-    URL.revokeObjectURL(url)
-    onToast(t('docs.exportToast'))
-  }
-  const tables: Array<[string, string, string]> = [
-    ['users', t('docs.t1'), '4'],
-    ['products', t('docs.t2'), '5'],
-    ['orders', t('docs.t3'), '5'],
-    ['order_items', t('docs.t4'), '5'],
-    ['payments', t('docs.t5'), '5'],
-  ]
+  const store = useConversionStore()
+  const activeProject = store.projects.find((project) => project.id === store.activeProjectId) ?? store.projects[0]
+  const model = getProjectModel(activeProject)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const tables = model.tables
+  const relations = model.tables.flatMap((table) =>
+    table.foreignKeys.map((fk) => `${fk.refTable} → ${table.name} (${fk.columns.join(', ')})`),
+  )
   return (
     <div className="standard-page">
-      <PageIntro
-        eyebrow={t('docs.eyebrow')}
-        title={t('docs.title')}
-        subtitle={t('docs.subtitle')}
-        action={<button type="button" className="button button-primary" onClick={exportMarkdown}><Download size={15} /> {t('docs.export')}</button>}
-      />
+      <PageBar title={t('docs.title')}>
+        <ExportMenu
+          variant="solid"
+          onToast={onToast}
+          getSource={() => ({
+            title: `${activeProject.name} · ${t('docs.title')}`,
+            filename: `${slugifyFilename(activeProject.name)}-docs`,
+            element: contentRef.current,
+          })}
+        />
+      </PageBar>
       <div className="docs-layout">
         <nav className="docs-nav surface-card">
           <span className="eyebrow">{t('docs.onThisPage')}</span>
           <a className="docs-link docs-link-active" href="#overview"><BookOpen size={15} /> {t('docs.lOverview')}</a>
-          <a className="docs-link" href="#tables"><Table2 size={15} /> {t('docs.lTables')} <span>5</span></a>
-          <a className="docs-link" href="#relationships"><GitBranch size={15} /> {t('docs.lRelationships')}</a>
+          <a className="docs-link" href="#tables"><Table2 size={15} /> {t('docs.lTables')} <span>{tables.length}</span></a>
+          <a className="docs-link" href="#relationships"><GitBranch size={15} /> {t('docs.lRelationships')} <span>{relations.length}</span></a>
           <a className="docs-link" href="#analysis"><Sparkles size={15} /> {t('docs.lAnalysis')}</a>
           <a className="docs-link" href="#tests"><CircleCheck size={15} /> {t('docs.lTests')}</a>
         </nav>
-        <div className="docs-content surface-card">
+        <div className="docs-content surface-card" ref={contentRef}>
           <div className="docs-titlebar">
             <div className="docs-file-icon"><FileText size={17} /></div>
-            <div><h2>E-commerce Database</h2><span>{t('docs.updated')}</span></div>
-            <button type="button" className="icon-button" aria-label={t('docs.more')}><Download size={15} /></button>
+            <div><h2>{activeProject.name}</h2><span>{DBMS_INFO[activeProject.dbms].label} · {t('dz.version')} v{getProjectCurrentVersion(activeProject).number}</span></div>
           </div>
           <section id="overview" className="docs-section">
             <span className="eyebrow">{t('docs.overviewEyebrow')}</span>
             <h3>{t('docs.about')}</h3>
-            <p>{t('docs.aboutText')}</p>
-            <div className="docs-callout"><Gauge size={16} /><span><strong>{t('docs.calloutTitle')}</strong><br />{t('docs.calloutSub')}</span></div>
+            <p>{activeProject.description || t('pr.createDescriptionPlaceholder')}</p>
+            <div className="docs-callout"><Gauge size={16} /><span><strong>{t('db.m2')}</strong><br />{t('dz.summary', { tables: tables.length, relations: relations.length })}</span></div>
           </section>
           <section id="tables" className="docs-section">
             <span className="eyebrow">{t('docs.tablesEyebrow')}</span>
             <h3>{t('docs.tablesTitle')}</h3>
             <div className="docs-table">
-              {tables.map(([name, description, count]) => (
-                <div className="docs-table-row" key={name}>
-                  <Table2 size={14} /><strong>{name}</strong><span>{description}</span><small>{t('docs.cols', { count })}</small>
+              {tables.map((table) => (
+                <div className="docs-table-row" key={table.id}>
+                  <Table2 size={14} /><strong>{table.name}</strong><span>{table.description || table.columns.map((column) => column.name).join(', ')}</span><small>{t('docs.cols', { count: table.columns.length })}</small>
                 </div>
               ))}
             </div>
@@ -363,12 +621,20 @@ function Documentation({ onToast }: { onToast: (message: string) => void }) {
           <section id="relationships" className="docs-section">
             <span className="eyebrow">{t('docs.relEyebrow')}</span>
             <h3>{t('docs.relTitle')}</h3>
-            <p>{t('docs.relText')}</p>
+            {relations.length === 0 ? (
+              <p>{t('docs.relText')}</p>
+            ) : (
+              <ul className="docs-rel-list">
+                {relations.map((line) => (
+                  <li key={line}><GitBranch size={13} /> <code>{line}</code></li>
+                ))}
+              </ul>
+            )}
           </section>
           <section id="analysis" className="docs-section">
             <span className="eyebrow">{t('docs.aiEyebrow')}</span>
             <h3>{t('docs.aiTitle')}</h3>
-            <p>{t('docs.aiText')} <code>orders.user_id</code> {t('docs.aiText2')}</p>
+            <p>{t('docs.aiText')}</p>
           </section>
           <section id="tests" className="docs-section docs-section-last">
             <span className="eyebrow">{t('docs.testsEyebrow')}</span>
@@ -381,6 +647,14 @@ function Documentation({ onToast }: { onToast: (message: string) => void }) {
   )
 }
 
-function PageIntro({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: React.ReactNode }) {
-  return <div className="standard-page-heading"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></div>{action && <div className="standard-page-action">{action}</div>}</div>
+/** Thanh tiêu đề trang gọn: tên chức năng + công cụ. Không khẩu hiệu, không mô tả dài. */
+function PageBar({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="page-bar">
+      <div className="page-bar-title">
+        <h1>{title}</h1>
+      </div>
+      {children && <div className="page-bar-tools">{children}</div>}
+    </div>
+  )
 }

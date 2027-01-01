@@ -25,6 +25,7 @@ import {
 import { AdvisorPanel } from './AdvisorPanel'
 import { MiniDiagram } from './MiniDiagram'
 import { useI18n, type TranslationKey } from '../i18n'
+import { api } from '../lib/api'
 import { DBMS_INFO, DBMS_ORDER, type DbmsId } from '../model/dbms'
 import { finalizeModel, normalizeParsedModel } from '../model/normalizer'
 import { detectDbms, parseSql } from '../model/parser'
@@ -228,6 +229,9 @@ export function ConverterPage({ onToast, onOpenDesigner }: ConverterPageProps) {
       setCreated(null)
       setPreviewTab('overview')
       setClassFilter('all')
+      // Đếm lượt chuyển đổi cho trang quản trị DBMS — chỉ ghi khi đã đăng nhập,
+      // lỗi mạng bị bỏ qua để không ảnh hưởng tới luồng chuyển đổi cục bộ.
+      void api.post('/api/telemetry/conversion', { from: sourceProject.dbms, to: targetDbms }, 'user').catch(() => {})
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error))
     }

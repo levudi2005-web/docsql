@@ -1,0 +1,469 @@
+/* ============================================================================
+   USaD SQL Studio — Design Tokens (Minimal Developer IDE)
+   ----------------------------------------------------------------------------
+   Single source of truth for colour, type, spacing, radius, elevation, glass
+   and motion. Components never hard-code a value: they read the tokens below.
+   See DESIGN_SYSTEM.md for the rules every screen must follow.
+
+   Palette direction: cool neutral surfaces + one cobalt signal colour.
+   Geometry: squared-off (2–6px) so the product reads as a developer tool.
+
+   Contrast (WCAG 2.2 AA) — light mode:
+     text-primary   #10151c on #FFFFFF  → 17.6:1
+     text-secondary #4a5563 on #FFFFFF  →  7.4:1   on #eef1f5 → 6.7:1
+     text-tertiary  #5f6b7a on #FFFFFF  →  5.6:1   on #eef1f5 → 5.1:1
+     text-inverse   #FFFFFF on #18202b  → 15.1:1
+     accent-solid   #2563eb + white     →  5.2:1
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ------------------------------------------------------------ brand scale
+     A neutral graphite ramp (was plum). `--brand-800` doubles as the inverse
+     surface for the top bar and admin console. */
+  --brand-950: #0b0f14;
+  --brand-900: #10161d;
+  --brand-800: #18202b;
+  --brand-700: #232d3a;
+  --brand-600: #33404f;
+  --brand-500: #4a596b;
+  --brand-300: #9aa7b6;
+  --brand-200: #c8d1dc;
+  --brand-100: #e6ebf1;
+  --brand-50: #f4f6f9;
+
+  /* --------------------------------------------------- status signal ramps */
+  --green-700: #0b5c47;
+  --green-600: #0f7b5f;
+  --green-100: #e2f5ee;
+  --amber-700: #8a5200;
+  --amber-600: #b26a00;
+  --amber-100: #fdf1dc;
+  --red-700: #a1222e;
+  --red-600: #c8323f;
+  --red-100: #fdeaea;
+  --blue-700: #1e40af;
+  --blue-600: #2563eb;
+  --blue-100: #e8f0ff;
+
+  /* --------------------------------------------------- semantic — surfaces */
+  --background-app: var(--brand-50);
+  --surface-primary: #ffffff;
+  --surface-secondary: #f8fafc;
+  --surface-tertiary: #eef1f5;
+  --surface-canvas: #fcfdfe;
+  --surface-inverse: var(--brand-800);
+  --surface-inverse-2: var(--brand-700);
+  --surface-overlay: rgba(16, 21, 28, 0.42);
+
+  /* ------------------------------------------------------- semantic — text */
+  --text-primary: #10151c;
+  --text-secondary: #4a5563;
+  --text-tertiary: #5f6b7a;
+  --text-muted: var(--text-tertiary);
+  --text-disabled: #98a2b0;
+  --text-inverse: #ffffff;
+  --text-inverse-secondary: rgba(255, 255, 255, 0.78);
+  --text-inverse-tertiary: rgba(255, 255, 255, 0.62);
+  --text-on-accent: #ffffff;
+  --text-link: #1d4ed8;
+
+  /* ------------------------------------------------------ semantic — icons */
+  --icon-primary: #2b3542;
+  --icon-secondary: #5f6b7a;
+  --icon-inverse: #ffffff;
+  --icon-disabled: #a7b0bc;
+
+  /* ---------------------------------------------------- semantic — borders */
+  --border-default: #e2e6ec;
+  --border-subtle: #eef1f5;
+  --border-strong: #cdd4dd;
+  --border-inverse: rgba(255, 255, 255, 0.14);
+  --border-inverse-strong: rgba(255, 255, 255, 0.3);
+  --border-focus: #1d4ed8;
+
+  /* ----------------------------------------------------------- semantic — rail
+     The top bar is an inverse surface (dark in both themes), so its ink is a
+     white-alpha scale rather than a theme-dependent text token. */
+  --rail-ink: rgba(255, 255, 255, 0.94);
+  --rail-ink-2: rgba(255, 255, 255, 0.78);
+  --rail-ink-3: rgba(255, 255, 255, 0.58);
+  --rail-icon: rgba(255, 255, 255, 0.6);
+
+  /* ----------------------------------------------------- semantic — status */
+  --status-success: var(--green-600);
+  --status-success-soft: var(--green-100);
+  --status-success-ink: var(--green-700);
+  --status-warning: var(--amber-600);
+  --status-warning-soft: var(--amber-100);
+  --status-warning-ink: var(--amber-700);
+  --status-danger: var(--red-600);
+  --status-danger-soft: var(--red-100);
+  --status-danger-ink: var(--red-700);
+  --status-info: var(--blue-600);
+  --status-info-soft: var(--blue-100);
+  --status-info-ink: var(--blue-700);
+
+  /* ---------------------------------------------------- categorical — data
+     Diagram categories, DBMS dots and avatars. They identify things, they
+     never carry text, so they are the only colours outside the brand ramp. */
+  --cat-violet: #6f5dd6;
+  --cat-violet-ink: #5a45b8;
+  --cat-mint: #2f9f89;
+  --cat-mint-ink: #1c7161;
+  --cat-blue: #4f7fd8;
+  --cat-blue-ink: #2a5aa8;
+  --cat-amber: #d98a2b;
+  --cat-amber-ink: #8d6013;
+  --cat-rose: #cf4f7c;
+  --cat-rose-ink: #a13c58;
+  --cat-teal: #0f7c8a;
+  --cat-brown: #8a5a2b;
+  --cat-indigo: #3f6db5;
+  --cat-steel: #4b8f9e;
+  --cat-red: #c24a4a;
+  --cat-orange: #c94b3f;
+
+  /* ---------------------------------------------------- semantic — accent
+     One signal colour (cobalt). `--accent` is the hue for lines and icons;
+     anything that carries a label uses `--accent-solid` + `--text-on-accent`. */
+  --accent: #3b82f6;
+  --accent-2: #60a5fa;
+  --accent-hover: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-soft: #e8f0ff;
+  --accent-ink: #1e40af;
+  --accent-solid: #2563eb;
+  --accent-solid-hover: #1d4ed8;
+
+  /* ------------------------------------------------------ glass surfaces
+     Controlled glassmorphism: only the top bar, dropdowns, popovers and
+     floating toolbars use it — never content cards. */
+  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-bg-strong: rgba(255, 255, 255, 0.9);
+  --glass-border: rgba(16, 21, 28, 0.09);
+  --glass-blur: 14px;
+  --glass-shadow: 0 10px 28px rgba(16, 21, 28, 0.1);
+
+  /* ------------------------------------------------------ focus and states */
+  --scrim: rgba(16, 21, 28, 0.34);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent-strong) 40%, transparent);
+  --state-hover-overlay: color-mix(in srgb, var(--brand-800) 5%, transparent);
+  --state-active-overlay: color-mix(in srgb, var(--brand-800) 10%, transparent);
+  --state-disabled-opacity: 0.5;
+
+  /* --------------------------------------------------------------- spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  /* ---------------------------------------------------------------- radius
+     Squared-off: a developer tool, not a SaaS dashboard. */
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+  --radius-pill: 999px;
+
+  /* --------------------------------------------------------------- shadows
+     Elevation is a whisper: 1px borders do the separating. */
+  --shadow-xs: 0 1px 1px rgba(16, 21, 28, 0.04);
+  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
+  --shadow-md: 0 4px 12px rgba(16, 21, 28, 0.08);
+  --shadow-lg: 0 12px 32px rgba(16, 21, 28, 0.14);
+  --shadow-inverse: 0 6px 16px rgba(11, 15, 20, 0.24);
+
+  /* ------------------------------------------------------------ typography */
+  --font-sans: 'Inter', 'Be Vietnam Pro', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+  --mono: var(--font-mono);
+  --background-glow: transparent;
+  --text-page-title: 22px;
+  --text-section-title: 16px;
+  --text-card-title: 13px;
+  --text-body: 13.5px;
+  --text-secondary-size: 12px;
+  --text-table: 12.5px;
+  --text-button: 12.5px;
+  --leading-tight: 1.3;
+  --leading-normal: 1.5;
+
+  /* ---------------------------------------------------------------- motion
+     120–220ms only; motion explains a change, it never decorates. */
+  --duration-fast: 120ms;
+  --duration-base: 160ms;
+  --duration-slow: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --transition-base: all var(--duration-base) var(--ease-standard);
+}
+
+/* ============================================================================
+   Dark mode
+   ----------------------------------------------------------------------------
+   Charcoal-slate (never pure black); surfaces sit one step above the
+   background so panes stay distinguishable.
+
+   Contrast (WCAG 2.2 AA) — dark mode:
+     text-primary   #EDF1F6 on #161C23 → 14.4:1
+     text-secondary #a3aebd on #161C23 →  7.3:1
+     text-tertiary  #8794a4 on #161C23 →  5.4:1
+     accent-solid   #2563eb + white    →  5.2:1
+   ========================================================================== */
+
+:root[data-theme='dark'],
+.app-shell.dark-theme {
+  color-scheme: dark;
+
+  --background-app: #0f1419;
+  --background-glow: transparent;
+  --surface-primary: #161c23;
+  --surface-secondary: #1b222a;
+  --surface-tertiary: #212a33;
+  --surface-canvas: #141a20;
+  --surface-inverse: #0b1015;
+  --surface-inverse-2: #131a21;
+  --surface-overlay: rgba(4, 7, 10, 0.7);
+
+  --text-primary: #edf1f6;
+  --text-secondary: #a3aebd;
+  --text-tertiary: #8794a4;
+  --text-disabled: #5f6b7a;
+  --text-inverse: #ffffff;
+  --text-inverse-secondary: rgba(255, 255, 255, 0.78);
+  --text-inverse-tertiary: rgba(255, 255, 255, 0.6);
+  --text-on-accent: #ffffff;
+  --text-link: #93b4ff;
+
+  --icon-primary: #dfe6ee;
+  --icon-secondary: #a3aebd;
+  --icon-inverse: #ffffff;
+  --icon-disabled: #5f6b7a;
+
+  --border-default: #262f3a;
+  --border-subtle: #1e262f;
+  --border-strong: #36424f;
+  --border-inverse: rgba(255, 255, 255, 0.14);
+  --border-inverse-strong: rgba(255, 255, 255, 0.32);
+  --border-focus: #93b4ff;
+
+  --status-success: #35c39a;
+  --status-success-soft: rgba(53, 195, 154, 0.16);
+  --status-success-ink: #6ee7b7;
+  --status-warning: #e0a246;
+  --status-warning-soft: rgba(224, 162, 70, 0.16);
+  --status-warning-ink: #f5c069;
+  --status-danger: #ef6b77;
+  --status-danger-soft: rgba(239, 107, 119, 0.16);
+  --status-danger-ink: #ff9d99;
+  --status-info: #7aa8ee;
+  --status-info-soft: rgba(122, 168, 238, 0.16);
+  --status-info-ink: #93b4ff;
+
+  /* Categorical data colours are lifted so they stay distinct on dark surfaces. */
+  --cat-violet: #b4a6ff;
+  --cat-violet-ink: #b4a6ff;
+  --cat-mint: #7bd9c5;
+  --cat-mint-ink: #7bd9c5;
+  --cat-blue: #86b6f0;
+  --cat-blue-ink: #86b6f0;
+  --cat-amber: #f5bc6e;
+  --cat-amber-ink: #f5bc6e;
+  --cat-rose: #f7a1bf;
+  --cat-rose-ink: #f7a1bf;
+
+  --accent: #60a5fa;
+  --accent-2: #93c5fd;
+  --accent-hover: #3b82f6;
+  --accent-strong: #93b4ff;
+  --accent-soft: rgba(96, 165, 250, 0.16);
+  --accent-ink: #93b4ff;
+  /* Filled accent surfaces keep white ink, so the solid step stays at 5.2:1. */
+  --accent-solid: #2563eb;
+  --accent-solid-hover: #1d4ed8;
+
+  --glass-bg: rgba(22, 28, 35, 0.78);
+  --glass-bg-strong: rgba(22, 28, 35, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-shadow: 0 14px 34px rgba(3, 6, 9, 0.5);
+
+  --state-hover-overlay: color-mix(in srgb, #ffffff 7%, transparent);
+  --state-active-overlay: color-mix(in srgb, #ffffff 12%, transparent);
+  --scrim: rgba(4, 7, 10, 0.62);
+
+  --shadow-xs: 0 1px 1px rgba(2, 5, 8, 0.5);
+  --shadow-sm: 0 1px 2px rgba(2, 5, 8, 0.55);
+  --shadow-md: 0 6px 16px rgba(2, 5, 8, 0.55);
+  --shadow-lg: 0 16px 40px rgba(2, 5, 8, 0.62);
+  --shadow-inverse: 0 6px 18px rgba(2, 5, 8, 0.6);
+}
+
+/* ============================================================================
+   Accent presets — the user picks one in the account menu.
+   Each preset swaps the whole accent family; surfaces, text and borders stay
+   untouched so contrast never depends on the chosen accent.
+   ========================================================================== */
+
+.app-shell[data-accent='cobalt'],
+:root[data-accent='cobalt'] {
+  --accent: #3b82f6;
+  --accent-2: #60a5fa;
+  --accent-hover: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-soft: #e8f0ff;
+  --accent-ink: #1e40af;
+  --accent-solid: #2563eb;
+  --accent-solid-hover: #1d4ed8;
+}
+
+.app-shell[data-accent='violet'],
+:root[data-accent='violet'] {
+  --accent: #7c5cf0;
+  --accent-2: #a48bf5;
+  --accent-hover: #6a48e0;
+  --accent-strong: #5b3fd6;
+  --accent-soft: #ece7fd;
+  --accent-ink: #4a2fbd;
+  --accent-solid: #5b3fd6;
+  --accent-solid-hover: #4c33bd;
+}
+
+.app-shell[data-accent='teal'],
+:root[data-accent='teal'] {
+  --accent: #0ea5a5;
+  --accent-2: #4ecdc4;
+  --accent-hover: #0d9494;
+  --accent-strong: #0f766e;
+  --accent-soft: #dff5f1;
+  --accent-ink: #115e59;
+  --accent-solid: #0f766e;
+  --accent-solid-hover: #115e59;
+}
+
+.app-shell[data-accent='amber'],
+:root[data-accent='amber'] {
+  --accent: #d97706;
+  --accent-2: #eba23a;
+  --accent-hover: #c26a05;
+  --accent-strong: #b45309;
+  --accent-soft: #fef3dd;
+  --accent-ink: #92400e;
+  --accent-solid: #b45309;
+  --accent-solid-hover: #92400e;
+}
+
+.app-shell[data-accent='rose'],
+:root[data-accent='rose'] {
+  --accent: #e11d48;
+  --accent-2: #f4708c;
+  --accent-hover: #cf1740;
+  --accent-strong: #be123c;
+  --accent-soft: #fde8ed;
+  --accent-ink: #9f1239;
+  --accent-solid: #be123c;
+  --accent-solid-hover: #9f1239;
+}
+
+/* Dark mode lifts the signal step; the filled step stays put because it always
+   carries white ink (5.2:1 for every preset). */
+:root[data-theme='dark'] .app-shell[data-accent],
+.app-shell.dark-theme[data-accent],
+:root[data-theme='dark'][data-accent] {
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-ink: var(--accent-2);
+  --accent-strong: var(--accent-2);
+  --text-on-accent: #ffffff;
+}
+
+/* ============================================================================
+   Semantic alias layer — the names required by DESIGN_SYSTEM.md §4
+   ----------------------------------------------------------------------------
+   `--color-*` is the public vocabulary. It is a pure alias of the internal
+   semantic tokens above, so both names always resolve to the same value in
+   light and dark mode. New components may use either spelling; never write a
+   raw hex outside this file. (Declared on :root only — the aliases resolve at
+   use time, which is what lets them follow the theme.)
+   ========================================================================== */
+
+:root {
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-tertiary);
+  --color-text-inverse: var(--text-inverse);
+  --color-text-disabled: var(--text-disabled);
+
+  --color-surface: var(--surface-primary);
+  --color-surface-secondary: var(--surface-secondary);
+  --color-surface-tertiary: var(--surface-tertiary);
+  --color-surface-inverse: var(--surface-inverse);
+  --color-background: var(--background-app);
+
+  --color-border: var(--border-default);
+  --color-border-strong: var(--border-strong);
+  --color-border-focus: var(--border-focus);
+
+  --color-icon-primary: var(--icon-primary);
+  --color-icon-secondary: var(--icon-secondary);
+  --color-icon-inverse: var(--icon-inverse);
+
+  /* Layout rhythm — one place for the shell geometry every screen shares. */
+  --layout-topbar: 48px;
+  --layout-max: 1560px;
+}
+
+/* ============================================================================
+   Admin console surfaces (security scale)
+   ----------------------------------------------------------------------------
+   `/admin/login` and the admin gate are a deliberately inverse, always-dark
+   console — the same rule the top bar follows: an inverse surface is dark in
+   both themes, so its ink is a white-alpha scale. These tokens exist so no
+   admin rule ever writes a raw rgba()/hex again.
+   ========================================================================== */
+
+:root {
+  --adm-bg-1: #0b0f14;
+  --adm-bg-2: #101720;
+  --adm-bg-3: #080b10;
+  --adm-grid: rgba(255, 255, 255, 0.045);
+  --adm-panel: rgba(20, 26, 34, 0.74);
+  --adm-field: rgba(8, 12, 17, 0.6);
+
+  --adm-border: rgba(255, 255, 255, 0.14);
+  --adm-border-strong: rgba(255, 255, 255, 0.18);
+  --adm-border-soft: rgba(255, 255, 255, 0.12);
+
+  --adm-ink: #ffffff;
+  --adm-ink-2: rgba(255, 255, 255, 0.74);
+  --adm-ink-3: rgba(255, 255, 255, 0.62);
+  --adm-ink-4: rgba(255, 255, 255, 0.5);
+  --adm-icon: rgba(255, 255, 255, 0.45);
+  /* 0.58 keeps the placeholder above 4.5:1 on --adm-field. */
+  --adm-placeholder: rgba(255, 255, 255, 0.58);
+
+  --adm-hover: rgba(255, 255, 255, 0.08);
+  --adm-active: rgba(255, 255, 255, 0.14);
+  --adm-chip: rgba(255, 255, 255, 0.05);
+
+  /* Security teal: the console's only accent. */
+  --adm-teal: #7fe0c6;
+  --adm-teal-ink: #a9ecdb;
+  --adm-teal-soft: rgba(127, 224, 198, 0.18);
+  --adm-teal-deep: #4bb39a;
+  --adm-teal-on: #06231d;
+
+  --adm-danger-soft: rgba(217, 76, 88, 0.14);
+  --adm-danger-border: rgba(217, 76, 88, 0.4);
+  --adm-danger-ink: #ffd7db;
+
+  --adm-shadow: 0 32px 80px rgba(4, 2, 12, 0.7);
+  --adm-shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --adm-icon-ring: 0 0 0 6px rgba(74, 89, 107, 0.16);
+}
+

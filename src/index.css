@@ -1,20 +1,20 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import './styles/tokens.css';
+@import './styles/shell.css';
+@import './styles/auth.css';
 @import '@xyflow/react/dist/style.css';
 
 :root {
-  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
-  color: #2b2140;
-  background: #ede7f8;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: var(--leading-normal);
+  color: var(--text-primary);
+  background: var(--background-app);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: light;
-  --mono: 'JetBrains Mono', Consolas, monospace;
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 20px;
-  --radius-xl: 26px;
 }
 
 * {
@@ -33,7 +33,9 @@ body,
 
 body {
   overflow: hidden;
-  background: radial-gradient(120% 120% at 12% 0%, #e6dcfa 0%, #f0eaf9 45%, #e9e6f6 100%);
+  background:
+    radial-gradient(120% 120% at 12% 0%, var(--background-glow) 0%, transparent 55%),
+    var(--background-app);
 }
 
 button,
@@ -41,23 +43,74 @@ input,
 select,
 textarea {
   font: inherit;
+  color: inherit;
 }
 
 button {
   color: inherit;
 }
 
+/* Placeholder text is content, not decoration: it must clear 4.5:1 like any other
+   text (--text-tertiary = 5.42:1 on white). `opacity: 1` overrides Firefox's
+   default 0.54 fade, which pushed placeholders well below the AA threshold. */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+/* One focus treatment for the whole product: crisp, always visible, never removed. */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 a:focus-visible,
-summary:focus-visible {
-  outline: 2px solid var(--accent-strong, #e8705c);
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 ::selection {
-  background: #ffd8cf;
-  color: #2b2140;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* Thin, theme-aware scrollbars keep long SQL and table panes readable. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

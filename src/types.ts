@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
+import type { RoutePoint } from './model/routing'
 
 export type Column = {
   name: string
@@ -16,7 +17,9 @@ export type TableData = {
 }
 
 export type TableNodeType = Node<TableData, 'table'>
-export type RelationEdge = Edge<{ label: string }>
+/** `route` holds the bend points the layout engine picked, so the line can follow its own lane. */
+export type RelationEdgeData = { label?: string; route?: RoutePoint[] }
+export type RelationEdge = Edge<RelationEdgeData>
 
 export type AssistantDatabaseContext = {
   projectName: string

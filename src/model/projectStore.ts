@@ -388,6 +388,41 @@ export function setActiveProject(projectId: string): void {
   commit({ ...store, activeProjectId: projectId })
 }
 
+/** Đổi tên dự án; tên trùng được tự động thêm hậu tố như khi tạo mới. */
+export function renameProject(projectId: string, name: string): DbProject | undefined {
+  const store = loadStore()
+  const project = store.projects.find((item) => item.id === projectId)
+  if (!project) return undefined
+  const next = uniqueProjectName(store, name, projectId)
+  const now = new Date().toISOString()
+  const nextProject: DbProject = {
+    ...project,
+    name: next,
+    updatedAt: now,
+    versions: project.versions.map((version) =>
+      version.id === project.currentVersionId ? { ...version, model: { ...version.model, name: next } } : version,
+    ),
+  }
+  commit({ ...store, projects: store.projects.map((item) => (item.id === projectId ? nextProject : item)) })
+  return nextProject
+}
+
+/** Xoá một dự án. Dự án cuối cùng không thể xoá để không gian luôn có dữ liệu. */
+export function deleteProject(projectId: string): boolean {
+  const store = loadStore()
+  if (store.projects.length <= 1) return false
+  if (!store.projects.some((item) => item.id === projectId)) return false
+  const projects = store.projects.filter((item) => item.id !== projectId)
+  const activeProjectId = store.activeProjectId === projectId ? projects[0].id : store.activeProjectId
+  commit({
+    ...store,
+    activeProjectId,
+    projects,
+    conversions: store.conversions.filter((conversion) => conversion.targetProjectId !== projectId),
+  })
+  return true
+}
+
 export function getConversionById(store: ConversionStore, conversionId: string): StoredConversion | undefined {
   return store.conversions.find((conversion) => conversion.id === conversionId)
 }
