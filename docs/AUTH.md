@@ -1,7 +1,7 @@
 # Xác thực & Phân quyền — SQL Studio
 
 Tài liệu này mô tả hệ thống xác thực **tách biệt hoàn toàn** giữa người dùng thường (User)
-và quản trị viên (Admin) của SQL Studio, chạy trên **Cloudflare Workers + D1 (+ R2)**.
+và quản trị viên (Admin) của SQL Studio, chạy trên **Cloudflare Workers + D1** (không cần R2).
 
 ## 1. Kiến trúc
 
@@ -114,7 +114,6 @@ Token phiên và CSRF chỉ lưu **SHA-256**; khoá bí mật chỉ lưu **HMAC-
 
 ```bash
 npx wrangler d1 create docsql-auth          # 1 lần, rồi dán database_id vào wrangler.jsonc
-npx wrangler r2 bucket create docsql-storage # tuỳ chọn, cho trang Lưu trữ
 npm run db:migrate:local                    # áp migration vào D1 local (--local)
 npm run db:migrate:remote                   # áp migration lên D1 thật (--remote)
 ```

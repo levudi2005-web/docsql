@@ -29,7 +29,8 @@ type ExportMenuProps = {
 
 /**
  * Menu Xuất dùng chung: HTML · PNG · PDF. Không có nút giả — mỗi lựa chọn gọi
- * `runExport` và báo kết quả thật qua toast.
+ * `runExport` (tạo tệp và tải về ngay trong trình duyệt) và báo kết quả thật
+ * qua toast. Tệp nhị phân (PNG/PDF) không được lưu lên máy chủ.
  */
 export function ExportMenu({ getSource, onToast, disabled = false, variant = 'ghost' }: ExportMenuProps) {
   const { t } = useI18n()
@@ -67,15 +68,32 @@ export function ExportMenu({ getSource, onToast, disabled = false, variant = 'gh
     }
   }
 
-  /** Xuất rồi lưu thẳng vào Kho SQL (R2) — cần phiên người dùng hợp lệ. */
+  /**
+   * Lưu bản xuất vào Kho SQL. Kho SQL giờ nằm trong D1 nên chỉ nhận tệp văn bản
+   * (HTML). PNG/PDF là tệp nhị phân: tạo xong thì tải về máy ngay và nói rõ là
+   * không lưu vào D1 — không giả vờ lưu được.
+   */
   const handleSaveToLibrary = async (format: ExportFormat) => {
     if (busy) return
+    if (format !== 'html') {
+      setBusy(format)
+      try {
+        const filename = await runExport(format, getSource())
+        onToast(t('files.binaryLocal', { file: filename }))
+        setOpen(false)
+      } catch {
+        onToast(t('exp.failed'))
+      } finally {
+        setBusy(null)
+      }
+      return
+    }
     setBusy(format)
     try {
       const source = getSource()
-      const { blob, filename } = await buildExportFile(format, source)
-      const baseName = filename.replace(/\.(html|png|pdf)$/i, '')
-      const saved = await saveExportToLibrary(blob, baseName, format, 'export-menu')
+      const { blob, filename } = await buildExportFile('html', source)
+      const baseName = filename.replace(/\.html$/i, '')
+      const saved = await saveExportToLibrary(blob, baseName, 'html', 'export-menu')
       onToast(t('files.saved', { name: saved.name }))
       setOpen(false)
     } catch (failure) {
@@ -137,7 +155,7 @@ export function ExportMenu({ getSource, onToast, disabled = false, variant = 'gh
                   key={`save-${format}`}
                   className="export-library-button"
                   disabled={busy !== null}
-                  title={t('files.saveHint')}
+                  title={format === 'html' ? t('files.saveHint') : t('files.binaryHint')}
                   onClick={() => void handleSaveToLibrary(format)}
                 >
                   {busy === format ? <Loader2 size={12} className="spin" /> : <span>{format.toUpperCase()}</span>}

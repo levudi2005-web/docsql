@@ -55,7 +55,7 @@ function AppShell() {
   // The library dialog is shared by the account menu, the SQL editor and the
   // Designer's import dialog, so `App` owns it and every entry point just opens it.
   const [libraryOpen, setLibraryOpen] = useState(false)
-  // Kho SQL (tệp HTML/PNG/PDF trong R2) là hộp thoại riêng, không dùng chung
+  // Kho SQL (tệp văn bản lưu trong D1) là hộp thoại riêng, không dùng chung
   // trạng thái với thư viện đoạn SQL ở trên.
   const [filesOpen, setFilesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)

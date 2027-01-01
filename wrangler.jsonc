@@ -21,13 +21,8 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Tạo R2 trước khi deploy:  npx wrangler r2 bucket create docsql-storage
-  "r2_buckets": [
-    {
-      "binding": "R2",
-      "bucket_name": "docsql-storage"
-    }
-  ],
+  // Không dùng Cloudflare R2: mọi dữ liệu (kể cả Kho SQL) nằm trong D1 ở trên.
+  // Worker Free + D1 là đủ để deploy, không cần thẻ thanh toán để bật thêm dịch vụ.
   "vars": {
     "ENVIRONMENT": "development",
     "APP_VERSION": "1.0.0",

@@ -1,22 +1,29 @@
 /**
- * Kho tệp xuất của người dùng — lớp gọi API cho `/api/files`.
+ * Kho SQL của người dùng — lớp gọi API cho `/api/files`.
  *
- * Nội dung tệp nằm ở R2, metadata ở D1; backend kiểm tra quyền sở hữu theo
- * phiên nên giao diện chỉ cần gửi đúng tệp và tên hiển thị.
+ * Nội dung tệp văn bản (SQL, TXT, JSON, CSV, Markdown, HTML) nằm trong D1 cùng
+ * metadata; backend kiểm tra quyền sở hữu theo phiên nên giao diện chỉ cần gửi
+ * đúng tệp và tên hiển thị. Không dùng Cloudflare R2 nên không có tệp nhị phân
+ * (PNG/PDF) nào được lưu ở đây.
  */
 
 import { ApiError, apiRequest, readCookie } from './api'
 
-export type LibraryFileFormat = 'html' | 'png' | 'pdf'
+export type LibraryFileFormat = 'sql' | 'txt' | 'json' | 'csv' | 'md' | 'html'
+
+/** Định dạng chỉ còn trong dữ liệu cũ (từng lưu ở R2) — xem/xoá được, không tải được. */
+export type LibraryLegacyFormat = 'png' | 'pdf'
 
 export type LibraryFile = {
   id: string
   name: string
-  format: LibraryFileFormat
+  format: LibraryFileFormat | LibraryLegacyFormat
   mime: string
   sizeBytes: number
   source: string | null
   preview: string | null
+  /** `false` với tệp cũ: nội dung từng nằm ở R2 nên không còn để tải. */
+  hasContent: boolean
   createdAt: number
   updatedAt: number
   contentUrl: string
@@ -28,7 +35,6 @@ export type LibraryFileList = {
   limit: number
   offset: number
   quota: { used: number; max: number }
-  storageAvailable: boolean
 }
 
 export type UploadInput = {
@@ -38,24 +44,42 @@ export type UploadInput = {
   source?: string
 }
 
-const extByFormat: Record<LibraryFileFormat, string> = { html: 'html', png: 'png', pdf: 'pdf' }
+const extByFormat: Record<LibraryFileFormat, string> = {
+  sql: 'sql',
+  txt: 'txt',
+  json: 'json',
+  csv: 'csv',
+  md: 'md',
+  html: 'html',
+}
 
-export const fileFormats: readonly LibraryFileFormat[] = ['html', 'png', 'pdf']
+export const fileFormats: readonly LibraryFileFormat[] = ['sql', 'txt', 'json', 'csv', 'md', 'html']
 
 /** Định dạng suy ra từ tên tệp (dùng cho tệp người dùng chọn từ máy). */
 export function formatFromName(name: string): LibraryFileFormat | null {
   const ext = name.toLowerCase().match(/\.([a-z0-9]{2,5})$/)?.[1] ?? ''
   if (ext === 'html' || ext === 'htm') return 'html'
-  if (ext === 'png') return 'png'
-  if (ext === 'pdf') return 'pdf'
+  if (ext === 'sql' || ext === 'ddl') return 'sql'
+  if (ext === 'txt') return 'txt'
+  if (ext === 'json') return 'json'
+  if (ext === 'csv') return 'csv'
+  if (ext === 'md' || ext === 'markdown') return 'md'
   return null
 }
 
 /** Kiểu MIME tương ứng định dạng — dùng khi tải tệp từ máy lên. */
 export function mimeForFormat(format: LibraryFileFormat): string {
   if (format === 'html') return 'text/html'
-  if (format === 'png') return 'image/png'
-  return 'application/pdf'
+  if (format === 'json') return 'application/json'
+  if (format === 'csv') return 'text/csv'
+  if (format === 'md') return 'text/markdown'
+  if (format === 'sql') return 'application/sql'
+  return 'text/plain'
+}
+
+/** Nhãn định dạng hiển thị trên huy hiệu của kho. */
+export function labelForFormat(format: LibraryFile['format']): string {
+  return format === 'md' ? 'MD' : format.toUpperCase()
 }
 
 export function formatBytes(bytes: number): string {

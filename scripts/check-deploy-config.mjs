@@ -9,6 +9,9 @@
  *  2. `d1_databases[].database_id` vẫn là UUID toàn số 0 (giá trị mẫu) — deploy sẽ
  *     trỏ vào database không tồn tại. Script KHÔNG tạo database mới, chỉ nhắc
  *     cách lấy ID thật của database đang có.
+ *  3. `r2_buckets` còn sót lại — Kho SQL đã chuyển hẳn sang D1, bindings R2 sẽ
+ *     khiến Cloudflare đòi bật dịch vụ R2 (cần thẻ thanh toán) và deploy thất bại
+ *     trên gói Free, nên bị chặn ngay tại đây.
  *
  * Cách dùng:
  *   node scripts/check-deploy-config.mjs        # hoặc: npm run verify:deploy
@@ -76,6 +79,17 @@ ids.forEach((id, index) => {
   }
 })
 
+// ------------------------------------------------------------ R2 bindings ---
+// Kho SQL đã chuyển sang D1: mọi binding R2 còn sót lại phải bị chặn.
+const r2Blocks = [...raw.matchAll(/"r2_buckets"\s*:\s*\[([\s\S]*?)\]/g)]
+if (r2Blocks.length > 0) {
+  const buckets = [...r2Blocks[0][1].matchAll(/"bucket_name"\s*:\s*"([^"]*)"/g)].map((match) => match[1])
+  problems.push(
+    `wrangler.jsonc vẫn còn "r2_buckets"${buckets.length ? ` (${buckets.join(', ')})` : ''}` +
+      ' — Kho SQL giờ lưu trong D1, hãy xoá khối r2_buckets (R2 đòi bật dịch vụ trả phí).',
+  )
+}
+
 if (problems.length > 0) {
   console.error('✗ Chưa thể deploy — cấu hình còn lỗi:')
   for (const problem of problems) console.error(`  - ${problem}`)
@@ -92,4 +106,5 @@ if (problems.length > 0) {
 
 for (const note of notes) console.warn(`! ${note}`)
 console.log(`✓ wrangler.jsonc: ${ids.length} D1 binding có database_id hợp lệ (${names.join(', ') || 'không tên'})`)
+console.log('✓ wrangler.jsonc: không còn r2_buckets (Kho SQL lưu trong D1)')
 console.log('✓ public/_redirects: không có quy tắc SPA catch-all gây vòng lặp')

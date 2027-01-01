@@ -11,13 +11,13 @@ tích hợp backend và kết quả kiểm tra **thực tế** trên D1 cục b�
 
 | Hạng mục | Giá trị |
 | --- | --- |
-| Migration | **11 tệp** (`0001` → `0011`), áp dụng đúng thứ tự tên tệp |
+| Migration | **12 tệp** (`0001` → `0012`), áp dụng đúng thứ tự tên tệp |
 | Bảng | **54** bảng nghiệp vụ (+ `d1_migrations` do Wrangler tạo) |
-| Chỉ mục | **88** (gồm 6 chỉ mục bộ phận duy nhất) |
+| Chỉ mục | **88** (gồm 7 chỉ mục bộ phận duy nhất) |
 | Trigger | **3** (tạo dữ liệu kèm cho tài khoản, thiết lập dự án, log chỉ ghi thêm) |
 | Khoá ngoại | `PRAGMA foreign_key_check` → **rỗng** |
-| Bộ test | `npm test` → **86/86 pass** (10 ca mới cho tầng CSDL) |
-| Kiểm chứng D1 | `wrangler d1 migrations apply --local` → 11/11 ✅, trigger và FK hoạt động |
+| Bộ test | `npm test` → **88/88 pass** (11 ca cho tầng CSDL) |
+| Kiểm chứng D1 | `wrangler d1 migrations apply --local` → 12/12 ✅, trigger và FK hoạt động |
 
 ## 2. Nguyên tắc thiết kế
 
@@ -135,14 +135,14 @@ chưa có writer (chờ tính năng tương ứng — xem §12).
 | `ai_conversations` | Hội thoại theo từng tài khoản | ● |
 | `ai_messages` | Tin nhắn `user/assistant` + token/latency/trạng thái | ● |
 | `ai_user_settings` | Bật/tắt AI và hạn mức theo từng tài khoản | ◐ |
-| `ai_message_attachments` | Tệp/ngữ cảnh đính kèm một tin nhắn (nội dung ở R2) | ○ |
+| `ai_message_attachments` | Tệp/ngữ cảnh đính kèm một tin nhắn (`file_id` → `library_files`) | ○ |
 | `ai_tool_calls` | Lời gọi công cụ của model (arguments là JSON đã lọc bí mật) | ○ |
 
 ### 4.5 Kho tệp xuất & quản trị (13)
 
 | Bảng | Chức năng | |
 | --- | --- | --- |
-| `library_files` | Metadata “Kho SQL” (nội dung tệp nằm ở R2: `files/<owner>/<id>.<ext>`) | ● |
+| `library_files` | “Kho SQL”: metadata + **nội dung văn bản** trong cột `content` (UTF-8, ≤ 512 KB/tệp; không dùng R2) | ● |
 | `admin_permissions` | 20 quyền trong `worker/lib/rbac.ts` | ◔ |
 | `admin_role_permissions` | Ma trận vai trò ↔ quyền (seed khớp mã) | ◔ |
 | `audit_logs` | Nhật ký hệ thống/bảo mật/quản trị/người dùng — **chỉ ghi thêm** | ● |
@@ -357,14 +357,22 @@ không cần thao tác tay.
 | `0009_notifications_settings.sql` | Thông báo, thông báo chung, cờ tính năng, cấu hình website, bảo trì | `notifications`, `notification_reads`, `announcements`, `feature_flags`, `system_settings`, `maintenance_events` | — |
 | `0010_triggers_constraints.sql` | Backfill dữ liệu cũ + 3 trigger + 2 UNIQUE bộ phận (owner) | — | — |
 | `0011_seed_defaults.sql` | Seed: 20 quyền, ma trận vai trò–quyền, 8 cấu hình, 5 cờ tính năng | — | — |
+| `0012_library_files_d1_content.sql` | Kho SQL lưu nội dung trong D1: thêm `library_files.content`, bỏ `storage_key`, nới CHECK `format`, dựng lại `ai_message_attachments` để giữ liên kết | dựng lại `library_files`, `ai_message_attachments` | bỏ `library_files.storage_key` |
 
 **Thuộc tính an toàn**
 
 - Mọi bảng dùng `CREATE TABLE IF NOT EXISTS`; mọi chỉ mục dùng `CREATE INDEX IF NOT EXISTS`.
-- Không có `DROP`, không `DELETE`/`UPDATE` phá dữ liệu; seed dùng `INSERT OR IGNORE`.
+- Không có `DROP TABLE`/`DROP INDEX` nào, trừ một ngoại lệ: `0012_library_files_d1_content.sql`
+  dựng lại bảng (tạo bảng mới → chép dữ liệu → `DROP` bảng cũ → đổi tên) vì SQLite không sửa
+  được `CHECK`; dữ liệu cũ được giữ nguyên, chỉ cột `content` của dòng cũ là `NULL`.
+  `ai_message_attachments`
+  được chép sang bảng tạm **không khoá ngoại** trước khi `DROP TABLE library_files`, nếu không
+  `ON DELETE SET NULL` sẽ xoá mất `file_id` (canh bởi test `DB 11`).
+- Không `DELETE`/`UPDATE` phá dữ liệu; seed dùng `INSERT OR IGNORE`.
 - Cú pháp SQLite/D1 thuần: `INTEGER PRIMARY KEY` (không `AUTO_INCREMENT`), `TEXT` cho thời gian
   và JSON, `CHECK` cho boolean, không `USE` / `CREATE DATABASE`.
-- Wrangler ghi nhận từng tệp trong `d1_migrations`, nên chỉ tệp chưa áp dụng mới chạy.
+- Wrangler ghi nhận từng tệp trong `d1_migrations`, nên chỉ tệp chưa áp dụng mới chạy;
+  nếu lần chạy bị ngắt giữa chừng, chạy lại đúng lệnh đó là tiếp tục được (không áp lại tệp cũ).
 
 ### Cách chạy
 
@@ -413,7 +421,7 @@ Bootstrap xong nên `wrangler secret delete BOOTSTRAP_TOKEN`; hệ thống cũng
 | `worker/repo/observability.ts` **(mới)** | `recordApiRequest`, `rollupDailyStatistics`, `captureSystemMetrics`, `pruneApiRequestLogs`, `recentDailyStatistics`, `utcDay` — best-effort, không ghi body/cookie/token |
 | `worker/repo/projects.ts` | Ghi `project_activity_logs` khi tạo/sửa/khoá/xoá dự án (`logProjectActivity`, chịu lỗi) |
 | `wrangler.jsonc` | Thêm `triggers.crons = ["17 0 * * *"]` (00:17 UTC hằng ngày) |
-| `tests/database-schema.test.ts` **(mới)** | 10 ca kiểm tra tầng CSDL (xem §15) |
+| `tests/database-schema.test.ts` **(mới)** | 11 ca kiểm tra tầng CSDL (xem §15) — `DB 11` canh migration `0012` |
 | `tests/ai-history.test.ts`, `tests/files.test.ts` | Sửa 2 lỗi kiểu có sẵn để `tsc -b` sạch (`_input`; ép kiểu `BodyInit`) |
 
 **Truy vết end-to-end**: mỗi phản hồi `/api/*` mang `x-request-id`; cùng mã đó có ở
@@ -453,7 +461,8 @@ npm run bootstrap:admin
 npm run deploy
 ```
 
-- **R2**: `npx wrangler r2 bucket create docsql-storage` (Kho SQL chỉ lưu metadata ở D1).
+- **R2**: đã bỏ hoàn toàn — không cần `wrangler r2 bucket create`; Kho SQL lưu cả metadata
+  lẫn nội dung văn bản trong D1 (`library_files.content`, tối đa 512 KB mỗi tệp).
 - **Cron**: `triggers.crons` trong `wrangler.jsonc` gọi `scheduled()` — không cần cấu hình thêm.
 - **Rollback**: D1 không có down-migration; khôi phục bằng `wrangler d1 time-travel` (bản
   backup theo thời điểm) trước khi áp dụng migration mới trên production.
@@ -464,15 +473,19 @@ npm run deploy
 
 | Kiểm tra | Lệnh | Kết quả |
 | --- | --- | --- |
-| Cú pháp & thứ tự migration (SQLite thật) | `node --test` (bộ test tự áp cả 11 tệp) | ✅ 11/11 tệp áp dụng sạch |
-| Migration trên **D1 thật** (workerd) | `wrangler d1 migrations apply docsql-auth --local` | ✅ 11/11 `applied`; 55 bảng (gồm `d1_migrations`), 88 chỉ mục, 3 trigger |
+| Cú pháp & thứ tự migration (SQLite thật) | `node --test` (bộ test tự áp cả 12 tệp) | ✅ 12/12 tệp áp dụng sạch |
+| Migration trên **D1 thật** (workerd) | `wrangler d1 migrations apply docsql-auth --local` | ✅ 12/12 `applied` (chạy lại: `✅ No migrations to apply!`); 55 bảng (54 bảng ứng dụng + `d1_migrations`), 88 chỉ mục tường minh, 3 trigger |
+| Migration 0012 trên dữ liệu cũ | test `DB 11` (áp 0001…0011, chèn tệp R2 cũ + tệp đính kèm, rồi áp 0012) | ✅ dòng cũ còn nguyên (`content` NULL), `file_id` của tệp đính kèm không bị `ON DELETE SET NULL` quét |
 | `PRAGMA foreign_key_check` | trên SQLite và trên D1 cục bộ | ✅ rỗng (0 vi phạm) |
+| Cột của `library_files` | `PRAGMA table_info(library_files)` trên D1 cục bộ sau `0012` | ✅ có `content` (TEXT, cho phép NULL), **không** còn `storage_key` |
+| R2 đã bỏ hẳn | `npm run verify:deploy` (thử thêm tạm `r2_buckets` rồi bỏ) | ✅ có `r2_buckets` là chặn; hiện chỉ còn chặn vì `database_id` là UUID mẫu |
+| Lint | `npm run lint` (`oxlint`) | ✅ 0 lỗi, 14 cảnh báo React có sẵn từ trước (không thuộc kho SQL) |
 | Khoá chính | test `DB 1` quét `PRAGMA table_info` 54 bảng | ✅ mọi bảng có PK |
 | Trigger tạo dữ liệu kèm | chèn 1 `users` rồi đếm (SQLite **và** D1) | ✅ profile = prefs = ai_settings = workspace = owner = 1 |
 | TypeScript | `tsc -p tsconfig.worker/app/test.json --noEmit` | ✅ 0 lỗi cả ba cấu hình |
-| Bộ test toàn repo | `npm test` | ✅ **86/86 pass**, 0 fail |
+| Bộ test toàn repo | `npm test` | ✅ **88/88 pass**, 0 fail |
 
-**10 ca kiểm thử mới** (`tests/database-schema.test.ts`):
+**11 ca kiểm thử mới** (`tests/database-schema.test.ts`):
 
 | Ca | Nội dung |
 | --- | --- |
@@ -486,6 +499,7 @@ npm run deploy
 | DB 8 | `/api/health` → `x-request-id` ↔ `api_request_logs` (status/path/route/actor); CSRF bị chặn vẫn được log 403; audit có `request_id` và không chứa mật khẩu |
 | DB 9 | Bob không đọc được `sql_documents`/`ai_conversations` của Alice; chủ sở hữu vẫn đọc được |
 | DB 10 | `rollupDailyStatistics` tính đúng users/projects/ai tokens/cost, idempotent, từ chối ngày sai; `captureSystemMetrics` ghi 7 chỉ số; `worker.scheduled` ghi `daily_usage_statistics` |
+| DB 11 | Áp 0001…0011, chèn tệp Kho SQL thời R2 (`storage_key`, PNG) + tệp đính kèm trỏ tới nó, rồi áp 0012: dòng cũ còn nguyên metadata (`content` NULL), `storage_key` bị bỏ, `file_id` tệp đính kèm giữ nguyên (`SET NULL` không quét), `foreign_key_check` rỗng, CHECK nhận `md` và từ chối `exe` |
 
 ## 16. Giới hạn đã biết & việc tiếp theo
 

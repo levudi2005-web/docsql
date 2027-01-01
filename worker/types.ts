@@ -1,7 +1,9 @@
 /**
- * Kiểu dùng chung của Worker API. Chỉ khai báo đúng phần con của D1/R2 mà mã
- * nguồn dùng tới để không phụ thuộc gói @cloudflare/workers-types và để bộ test
- * Node (node:sqlite) có thể thay thế D1 bằng một adapter tương thích.
+ * Kiểu dùng chung của Worker API. Chỉ khai báo đúng phần con của D1 mà mã nguồn
+ * dùng tới để không phụ thuộc gói @cloudflare/workers-types và để bộ test Node
+ * (node:sqlite) có thể thay thế D1 bằng một adapter tương thích.
+ *
+ * Toàn bộ dữ liệu (kể cả nội dung Kho SQL) nằm trong D1 — không còn binding R2.
  */
 
 export type D1Meta = { changes?: number; last_row_id?: number; duration?: number }
@@ -21,31 +23,9 @@ export type D1Database = {
   exec: (query: string) => Promise<unknown>
 }
 
-export type R2ObjectLike = { key: string; size: number; uploaded?: string }
-
-/** Phần của R2ObjectBody mà kho tệp xuất dùng tới. */
-export type R2ObjectBodyLike = {
-  body: ReadableStream | ArrayBuffer | Uint8Array | string
-  size?: number
-  httpMetadata?: { contentType?: string }
-}
-
-export type R2BucketLike = {
-  list: (options?: { limit?: number; prefix?: string }) => Promise<{ objects: R2ObjectLike[]; truncated?: boolean }>
-  delete: (key: string) => Promise<void>
-  /** Tuỳ chọn để bộ test cũ (chỉ có list/delete) vẫn dùng được. */
-  put?: (
-    key: string,
-    value: ArrayBuffer | Uint8Array | string,
-    options?: { httpMetadata?: { contentType?: string } },
-  ) => Promise<unknown>
-  get?: (key: string) => Promise<R2ObjectBodyLike | null>
-}
-
 export type Env = {
   DB: D1Database
   ASSETS?: { fetch: (request: Request) => Promise<Response> }
-  R2?: R2BucketLike
   /** Worker secret: pepper cho HMAC-SHA-256 của Admin Secret Key. Bắt buộc để bật luồng Admin. */
   ADMIN_KEY_PEPPER?: string
   /** Worker secret: mã dùng một lần để khởi tạo Super Admin đầu tiên. */

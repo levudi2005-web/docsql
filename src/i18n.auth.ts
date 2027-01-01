@@ -255,10 +255,9 @@ export const authMessages = {
   'adm.dbms.pair': ['Cặp chuyển đổi', 'Conversion pair'],
 
   'adm.storage.d1Projects': ['Dự án trong D1', 'Projects in D1'],
-  'adm.storage.r2': ['Đối tượng trong R2', 'Objects in R2'],
-  'adm.storage.r2None': ['Chưa gắn bucket', 'Bucket not bound'],
+  'adm.storage.library': ['Kho SQL trong D1', 'SQL library in D1'],
+  'adm.storage.legacy': ['{count} tệp cũ không còn nội dung', '{count} legacy files without content'],
   'adm.storage.bytes': ['{bytes} byte', '{bytes} bytes'],
-  'adm.storage.empty': ['Chưa có đối tượng nào.', 'No objects yet.'],
 
   'adm.logs.all': ['Tất cả nhóm', 'All categories'],
   'adm.logs.note': ['Metadata đã được lọc bỏ mọi trường bí mật trước khi ghi.', 'Metadata is stripped of every secret field before being stored.'],

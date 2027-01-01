@@ -4,12 +4,24 @@ Cập nhật: 01/01/2027 · Nhánh làm việc: cây làm việc cục bộ (ch�
 
 ## 1. Đã hoàn thành
 
-### 1.1 Kho SQL (thư viện tệp xuất trong R2)
+### 1.1 Kho SQL (thư viện tệp văn bản lưu trong D1 — đã bỏ Cloudflare R2)
 - `src/components/FileLibraryModal.tsx`: hộp thoại “Kho SQL” — tìm kiếm, lọc theo định dạng
-  (HTML/PNG/PDF), tải lên, tải xuống, xem trước văn bản, đổi tên, xoá, phân trang “Tải thêm”,
-  hiển thị hạn mức `đã dùng/tối đa`, thông báo khi bucket R2 chưa gắn hoặc chưa đăng nhập.
-- `src/components/ExportMenu.tsx`: thêm khối “Lưu vào Kho SQL” (`.export-divider`,
-  `.export-library*`) để lưu bản xuất trực tiếp vào kho.
+  (SQL/TXT/JSON/CSV/MD/HTML), tải lên, tải xuống, xem trước văn bản, đổi tên, xoá, phân trang
+  “Tải thêm”, hiển thị hạn mức `đã dùng/tối đa`, thông báo khi chưa đăng nhập. Dòng cũ
+  (PNG/PDF từ thời R2) vẫn xem/đổi tên/xoá được nhưng nút tải xuống bị tắt kèm ghi chú.
+- `src/components/ExportMenu.tsx`: khối “Lưu vào Kho SQL” (`.export-divider`,
+  `.export-library*`) chỉ lưu HTML vào kho; PNG/PDF được tạo rồi tải về máy ngay (không lưu
+  trên máy chủ) và báo rõ điều đó qua toast.
+- Lưu trữ: `library_files.content` (TEXT, UTF-8, tối đa **512 KB**/tệp, tối đa 200 tệp mỗi
+  người dùng); không còn `r2_buckets` trong `wrangler.jsonc`, không còn `Env.R2`.
+- Migration `0012_library_files_d1_content.sql` dựng lại `library_files` (thêm `content`, bỏ
+  `storage_key`, nới CHECK `format`) và dựng lại `ai_message_attachments` qua bảng tạm **không
+  khoá ngoại** — nếu không, `DROP TABLE library_files` sẽ kích hoạt `ON DELETE SET NULL` và xoá
+  mất `file_id` của tệp đính kèm đang có.
+- Kiểm thử: `tests/files.test.ts` (8 ca: lưu/đọc nội dung D1, tìm kiếm/lọc/phân trang, cô lập
+  chủ sở hữu, từ chối rỗng/dòng cũ/binary/`format` lệch `mime`/quá 512 KB, đúng mốc 512 KB,
+  dọn cũ khi quá 200 tệp, dòng cũ `file_content_missing` + thống kê, đổi tên/xoá + audit) và
+  `tests/database-schema.test.ts` ca `DB 11` (áp `0001…0011`, chèn tệp R2 cũ, áp `0012`).
 - `src/components/Header.tsx`: nút biểu tượng thư mục (`onOpenFiles`) trên topbar.
 - `src/App.tsx`: trạng thái `filesOpen` + render `FileLibraryModal` với `showToast`.
 - `src/App.css`: khối `.files-*` (hộp thoại, thanh công cụ, danh sách, huy hiệu, hành động).
@@ -53,7 +65,7 @@ Cập nhật: 01/01/2027 · Nhánh làm việc: cây làm việc cục bộ (ch�
 - Migration mới **0004 → 0011** (11 tệp tổng cộng), chỉ **thêm** bảng/cột/chỉ mục — không
   `DROP`, không sửa dữ liệu cũ; backfill bằng `INSERT OR IGNORE … SELECT`.
 - Kết quả trên D1 cục bộ (workerd): **54 bảng**, **88 chỉ mục**, **3 trigger**,
-  `PRAGMA foreign_key_check` rỗng, 11/11 migration `applied`.
+  `PRAGMA foreign_key_check` rỗng, 11/11 migration `applied` (nay **12/12** sau `0012` — xem §1.1).
 - Nhóm bảng mới: hồ sơ/tuỳ chọn/token người dùng (0004), workspace + thành viên + phiên bản
   + nhật ký dự án (0005), thư viện SQL 8 bảng (0006), thiết lập AI theo tài khoản + tệp đính
   kèm + lời gọi công cụ (0007), danh mục quyền + log HTTP + số liệu + tổng hợp ngày (0008),
@@ -81,6 +93,7 @@ Cập nhật: 01/01/2027 · Nhánh làm việc: cây làm việc cục bộ (ch�
 | Google / GitHub / Discord / Facebook | Tạo ứng dụng OAuth, đặt `<PROVIDER>_CLIENT_ID` + `<PROVIDER>_CLIENT_SECRET` bằng `wrangler secret put`, khai báo redirect URI `<OAUTH_REDIRECT_BASE>/api/auth/oauth/<provider>/callback`. |
 | DeepSeek | Vào **Quản trị → AI**, thêm nhà cung cấp `deepseek` (`https://api.deepseek.com/v1`, model `deepseek-chat`) và dán API key. Khoá được mã hoá bằng `AI_KEY_ENCRYPTION_KEY` trước khi lưu D1. |
 | Bí mật bắt buộc khác | `ADMIN_KEY_PEPPER`, `BOOTSTRAP_TOKEN`, `AI_KEY_ENCRYPTION_KEY`. |
+| D1 thật (`database_id`) | `npx wrangler d1 list` → dán cột **Database ID** của `docsql-auth` vào `wrangler.jsonc` (`d1_databases[0].database_id`). UUID toàn số 0 chỉ là giá trị mẫu nên `npm run verify:deploy` **chặn deploy** cho tới khi thay bằng ID thật. |
 
 Cho đến khi các giá trị trên được nạp, UI **không** giả lập thành công: nút OAuth bị vô hiệu hoá
 và trợ lý AI báo “chưa cấu hình”. Xem `.env.example`.
@@ -95,20 +108,37 @@ và trợ lý AI báo “chưa cấu hình”. Xem `.env.example`.
 node node_modules/typescript/bin/tsc -p tsconfig.app.json --noEmit      # 0 lỗi
 node node_modules/typescript/bin/tsc -p tsconfig.worker.json --noEmit   # 0 lỗi
 node node_modules/typescript/bin/tsc -p tsconfig.test.json --noEmit     # 0 lỗi
-node --test --experimental-strip-types tests/                           # 86/86 pass
+node --test --experimental-strip-types tests/                           # 88/88 pass
 node node_modules/vite/bin/vite.js build                                # build OK
-node node_modules/wrangler/bin/wrangler.js d1 migrations apply docsql-auth --local   # 11/11 applied
+node node_modules/wrangler/bin/wrangler.js d1 migrations apply docsql-auth --local   # 12/12 applied
+npx wrangler d1 migrations list docsql-auth --local                     # ✅ No migrations to apply!
+npm run lint                                                            # 0 lỗi, 14 cảnh báo React có sẵn
+npm run verify:deploy                                                   # chỉ chặn vì database_id còn là UUID mẫu
 ```
 
 - Cân bằng ngoặc CSS: `src/App.css` 1084/1084, `auth.css` 71/71, `admin.css` 212/212,
   `shell.css` 108/108.
 - Cảnh báo còn lại khi build chỉ là `Some chunks are larger than 500 kB` (có từ trước).
-- CSDL: 54 bảng, 88 chỉ mục, 3 trigger, `PRAGMA foreign_key_check` rỗng (SQLite + D1 cục bộ).
+- CSDL: 54 bảng (55 kể cả `d1_migrations`), 88 chỉ mục tường minh, 3 trigger,
+  `PRAGMA foreign_key_check` rỗng (SQLite + D1 cục bộ).
+- `library_files` sau `0012`: có cột `content`, **không** còn `storage_key`.
+- `npm run verify:deploy` đã chặn nếu `r2_buckets` xuất hiện trở lại trong `wrangler.jsonc`; lần
+  chạy hiện tại chỉ thất bại ở điều kiện `database_id` còn là UUID toàn số 0 (xem §2).
+- Chi tiết từng ca kiểm thử CSDL: `docs/DATABASE.md` §15.
 
 ## 5. Tệp thêm/sửa trong đợt này
 - Mới: `src/components/auth/OAuthButtons.tsx`, `src/components/auth/LinkedAccounts.tsx`,
   `.env.example`, `docs/HANDOVER.md`, `docs/DATABASE.md`, `worker/repo/observability.ts`,
-  `tests/database-schema.test.ts`, `migrations/0004…0011`.
+  `tests/database-schema.test.ts`, `migrations/0004…0011`,
+  `migrations/0012_library_files_d1_content.sql`.
+- Bỏ Cloudflare R2 (Kho SQL chuyển vào D1): `wrangler.jsonc` (xoá `r2_buckets`),
+  `worker/types.ts` (xoá `R2`), `worker/repo/files.ts`, `worker/routes/files.ts`,
+  `worker/routes/admin.ts`, `src/lib/files.ts`, `src/components/FileLibraryModal.tsx`,
+  `src/components/ExportMenu.tsx`, `src/components/admin/AdminSecurity.tsx`, `src/App.tsx`,
+  `src/App.css`, `src/i18n.tsx`, `src/i18n.auth.ts`, `src/i18n.admin.ts`,
+  `scripts/check-deploy-config.mjs` (chặn deploy nếu `r2_buckets` quay lại),
+  `tests/d1-sqlite.ts`, `tests/files.test.ts`, `tests/database-schema.test.ts`,
+  `README.md`, `docs/AUTH.md`, `docs/DATABASE.md`.
 - Sửa (đợt CSDL): `worker/index.ts` (`request_id`, `api_request_logs`, `scheduled`),
   `worker/types.ts`, `worker/lib/audit.ts`, `worker/lib/guards.ts`, `worker/routes/*.ts`
   (audit kèm `request_id`), `worker/repo/projects.ts`, `wrangler.jsonc` (cron),

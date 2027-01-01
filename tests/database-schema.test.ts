@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import { createSuite, registerUser } from './helpers.ts'
+import { SqliteD1 } from './d1-sqlite.ts'
 import worker from '../worker/index.ts'
 import type { ExecutionContext } from '../worker/types.ts'
 import { permissionsFor } from '../worker/lib/rbac.ts'
@@ -442,4 +446,74 @@ test('DB 10. Tổng hợp theo ngày, số liệu hệ thống và cron đều t
   const today = await env.DB.prepare('SELECT * FROM daily_usage_statistics WHERE day = ?')
     .bind(utcDay(nowSeconds())).first<Record<string, unknown>>()
   assert.ok(today, 'cron phải ghi daily_usage_statistics cho ngày hiện tại')
+})
+
+test('DB 11. Migration 0012 giữ nguyên tệp Kho SQL cũ và liên kết tệp đính kèm', async () => {
+  const db = new SqliteD1(':memory:', false)
+  const here = dirname(fileURLToPath(import.meta.url))
+  const directory = join(here, '..', 'migrations')
+  const files = readdirSync(directory).filter((name) => name.endsWith('.sql')).sort()
+  const last = files[files.length - 1]
+  assert.equal(last, '0012_library_files_d1_content.sql', 'migration mới nhất phải là 0012')
+
+  // Dựng lại đúng trạng thái trước 0012 (0001…0011) rồi đưa vào dữ liệu thời R2.
+  for (const file of files.slice(0, -1)) await db.exec(readFileSync(join(directory, file), 'utf8'))
+  await db.exec(
+    'INSERT INTO users (id, email, email_normalized, display_name, password_hash, status, created_at, updated_at) '
+    + "VALUES ('usr_old', 'old@example.com', 'old@example.com', 'Old', 'x', 'active', 1, 1);"
+    + "INSERT INTO ai_conversations (id, user_id, title, created_at, updated_at) VALUES ('aiv_old', 'usr_old', 'Cũ', 1, 1);"
+    + 'INSERT INTO library_files (id, owner_id, name, format, mime, size_bytes, storage_key, source, preview, created_at, updated_at) '
+    + "VALUES ('fil_old', 'usr_old', 'bao-cao.png', 'png', 'image/png', 2048, 'files/usr_old/fil_old.png', 'export', 'xem trước', 10, 10);"
+    + "INSERT INTO ai_messages (conversation_id, user_id, role, content, created_at) VALUES ('aiv_old', 'usr_old', 'user', 'xem tệp', 1);",
+  )
+  const message = await db.prepare("SELECT id FROM ai_messages WHERE conversation_id = 'aiv_old' LIMIT 1").first<number>('id')
+  assert.ok(message, 'phải có tin nhắn mẫu')
+  await db.prepare(
+    'INSERT INTO ai_message_attachments (id, message_id, file_id, kind, name, mime, size_bytes, created_at) '
+    + "VALUES ('att_old', ?, 'fil_old', 'image', 'bao-cao.png', 'image/png', 2048, 10)",
+  ).bind(message).run()
+
+  // Áp dụng 0012 đúng như `wrangler d1 migrations apply` (bảng được dựng lại).
+  await db.exec(readFileSync(join(directory, last), 'utf8'))
+
+  const columns = await db.prepare('PRAGMA table_info(library_files)').all<{ name: string }>()
+  const columnNames = columns.results.map((column) => column.name)
+  assert.ok(columnNames.includes('content'), 'phải có cột content')
+  assert.ok(!columnNames.includes('storage_key'), 'cột storage_key phải bị bỏ')
+
+  // Dòng cũ còn nguyên metadata, nội dung là NULL (nội dung vốn nằm ở R2).
+  const legacy = await db.prepare("SELECT * FROM library_files WHERE id = 'fil_old'").first<Record<string, unknown>>()
+  assert.equal(legacy?.name, 'bao-cao.png')
+  assert.equal(legacy?.format, 'png')
+  assert.equal(Number(legacy?.size_bytes), 2048)
+  assert.equal(legacy?.content, null)
+  assert.equal(legacy?.preview, 'xem trước')
+
+  // Liên kết tệp đính kèm không bị ON DELETE SET NULL quét mất khi dựng lại bảng.
+  const attachment = await db.prepare("SELECT * FROM ai_message_attachments WHERE id = 'att_old'")
+    .first<Record<string, unknown>>()
+  assert.equal(attachment?.file_id, 'fil_old', 'tệp đính kèm phải giữ liên kết tới tệp cũ')
+  const violations = await db.prepare('PRAGMA foreign_key_check').all()
+  assert.equal(violations.results.length, 0, 'foreign_key_check phải rỗng sau khi dựng lại bảng')
+  const fks = await db.prepare('PRAGMA foreign_key_list(ai_message_attachments)').all<{ from: string; table: string; on_delete: string }>()
+  const fileFk = fks.results.find((row) => row.from === 'file_id')
+  assert.equal(fileFk?.table, 'library_files')
+  assert.equal(fileFk?.on_delete, 'SET NULL')
+
+  // CHECK mới: nhận định dạng văn bản kèm nội dung, vẫn từ chối định dạng lạ.
+  await db.prepare(
+    'INSERT INTO library_files (id, owner_id, name, format, mime, size_bytes, content, created_at, updated_at) '
+    + "VALUES ('fil_new', 'usr_old', 'note.md', 'md', 'text/markdown', 12, '# Ghi chú', 20, 20)",
+  ).run()
+  const stored = await db.prepare("SELECT content FROM library_files WHERE id = 'fil_new'").first<string>('content')
+  assert.equal(stored, '# Ghi chú')
+  await assert.rejects(
+    db.prepare(
+      'INSERT INTO library_files (id, owner_id, name, format, mime, size_bytes, content, created_at, updated_at) '
+      + "VALUES ('fil_bad', 'usr_old', 'virus.exe', 'exe', 'application/octet-stream', 1, 'x', 20, 20)",
+    ).run(),
+    /CHECK constraint failed/,
+  )
+
+  db.close()
 })

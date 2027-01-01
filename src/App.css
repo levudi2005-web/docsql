@@ -1438,7 +1438,7 @@
   font-size: 12.5px;
 }
 
-/* -------------------------------------------------------- Kho SQL (tệp R2) */
+/* -------------------------------------------------- Kho SQL (tệp văn bản D1) */
 
 .files-modal {
   width: min(760px, 100%);
@@ -1655,6 +1655,29 @@
 .files-badge-pdf {
   background: color-mix(in srgb, var(--status-danger-ink) 16%, transparent);
   color: var(--status-danger-ink);
+}
+
+/* Định dạng văn bản lưu trong D1 (Kho SQL sau khi bỏ R2). */
+.files-badge-sql {
+  background: color-mix(in srgb, var(--status-info-ink) 16%, transparent);
+  color: var(--status-info-ink);
+}
+
+.files-badge-json,
+.files-badge-csv {
+  background: color-mix(in srgb, var(--status-success-ink) 16%, transparent);
+  color: var(--status-success-ink);
+}
+
+.files-badge-txt,
+.files-badge-md {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+/* Ghi chú "không còn nội dung" cho tệp nhị phân cũ (từng lưu ở R2). */
+.files-legacy-note {
+  color: var(--status-warning-ink);
 }
 
 .files-item-copy {

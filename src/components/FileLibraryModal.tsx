@@ -25,6 +25,7 @@ import {
   fileFormats,
   formatBytes,
   formatFromName,
+  labelForFormat,
   listFiles,
   renameFile,
   uploadFile,
@@ -35,8 +36,13 @@ import { Link } from '../lib/router'
 
 const PAGE_SIZE = 40
 
-const formatIcons: Record<LibraryFileFormat, typeof FileCode2> = {
+const formatIcons: Record<LibraryFile['format'], typeof FileCode2> = {
+  sql: FileCode2,
+  json: FileCode2,
   html: FileCode2,
+  txt: FileText,
+  csv: FileText,
+  md: FileText,
   png: FileImage,
   pdf: FileText,
 }
@@ -48,6 +54,7 @@ function errorKey(failure: unknown): TranslationKey {
     format_invalid: 'files.err.format_invalid',
     file_too_large: 'files.err.file_too_large',
     file_signature_mismatch: 'files.err.file_signature_mismatch',
+    file_not_text: 'files.err.file_not_text',
     empty_file: 'files.err.empty_file',
     storage_unavailable: 'files.err.storage_unavailable',
     not_found: 'files.err.not_found',
@@ -61,11 +68,11 @@ type FileLibraryModalProps = {
 }
 
 /**
- * Kho SQL — nơi lưu và quản lý tệp HTML/PNG/PDF đã xuất.
+ * Kho SQL — nơi lưu và quản lý tệp văn bản (SQL, TXT, JSON, CSV, Markdown, HTML).
  *
- * Danh sách đọc từ `/api/files` (metadata ở D1, nội dung ở R2). Mọi thao tác
- * đều đi qua backend và được kiểm tra quyền sở hữu ở đó, giao diện không giữ
- * bản sao nào của tệp.
+ * Danh sách đọc từ `/api/files` (metadata + nội dung đều ở D1 — không còn R2).
+ * Mọi thao tác đều đi qua backend và được kiểm tra quyền sở hữu ở đó, giao diện
+ * không giữ bản sao nào của tệp. Tệp cũ (PNG/PDF từ thời R2) chỉ xem/xoá được.
  */
 export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
   const { t } = useI18n()
@@ -73,7 +80,6 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
   const [files, setFiles] = useState<LibraryFile[]>([])
   const [total, setTotal] = useState(0)
   const [quota, setQuota] = useState({ used: 0, max: 0 })
-  const [storageAvailable, setStorageAvailable] = useState(true)
   const [query, setQuery] = useState('')
   const [format, setFormat] = useState<LibraryFileFormat | 'all'>('all')
   const [loading, setLoading] = useState(true)
@@ -103,7 +109,6 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
       setFiles((current) => (append ? [...current, ...result.files] : result.files))
       setTotal(result.total)
       setQuota(result.quota)
-      setStorageAvailable(result.storageAvailable)
     } catch (failure) {
       setError(t(errorKey(failure)))
       if (!append) setFiles([])
@@ -223,13 +228,6 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
           </div>
         ) : (
           <>
-            {!storageAvailable && (
-              <div className="files-notice files-notice-warn" role="alert">
-                <AlertCircle size={15} />
-                <span>{t('files.storageOff')}</span>
-              </div>
-            )}
-
             <div className="files-toolbar">
               <label className="files-search">
                 <Search size={14} />
@@ -260,7 +258,7 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
               <button
                 type="button"
                 className="button button-secondary files-upload"
-                disabled={busy || !storageAvailable}
+                disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
               >
                 {busy ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
@@ -270,7 +268,7 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
                 ref={fileInputRef}
                 type="file"
                 className="files-file-input"
-                accept=".html,.htm,.png,.pdf,text/html,image/png,application/pdf"
+                accept=".sql,.ddl,.txt,.json,.csv,.md,.html,.htm,application/sql,text/plain,application/json,text/csv,text/markdown,text/html"
                 onChange={(event) => void upload(event)}
                 tabIndex={-1}
               />
@@ -330,8 +328,11 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
                             <strong className="files-item-name">{file.name}</strong>
                           )}
                           <span className="files-item-meta">
-                            {file.format.toUpperCase()} · {formatBytes(file.sizeBytes)} · {t('files.createdAt')} {new Date(file.createdAt * 1000).toLocaleString()}
+                            {labelForFormat(file.format)} · {formatBytes(file.sizeBytes)} · {t('files.createdAt')} {new Date(file.createdAt * 1000).toLocaleString()}
                           </span>
+                          {!file.hasContent && (
+                            <span className="files-item-meta files-legacy-note">{t('files.contentUnavailable')}</span>
+                          )}
                           {file.preview && (
                             <details className="files-preview">
                               <summary>{t('files.previewOf', { name: file.name })}</summary>
@@ -340,7 +341,14 @@ export function FileLibraryModal({ onClose, onToast }: FileLibraryModalProps) {
                           )}
                         </div>
                         <div className="files-item-actions">
-                          <button type="button" className="files-inline-button" aria-label={t('files.download')} title={t('files.download')} onClick={() => void download(file)}>
+                          <button
+                            type="button"
+                            className="files-inline-button"
+                            aria-label={t('files.download')}
+                            title={file.hasContent ? t('files.download') : t('files.contentUnavailable')}
+                            disabled={!file.hasContent || busy}
+                            onClick={() => void download(file)}
+                          >
                             <Download size={15} />
                           </button>
                           <button type="button" className="files-inline-button" aria-label={t('files.rename')} title={t('files.rename')} onClick={() => startRename(file)} disabled={busy}>

@@ -22,6 +22,7 @@ import {
   revokeAllUserSessions,
 } from '../lib/sessions.ts'
 import { countProjects, deleteProject, findProject, listAllProjects, listProjectsByOwner, setProjectLock } from '../repo/projects.ts'
+import { libraryStorageStats } from '../repo/files.ts'
 import { countAdmins, findUserById, getUserRoles, listAdmins, listUsers, setUserRoles, setUserStatus } from '../repo/users.ts'
 import { usageForUser } from '../repo/ai.ts'
 import { loadAiSettings } from '../lib/aiSettings.ts'
@@ -787,7 +788,6 @@ export async function handleSystemStatus(ctx: RouteContext): Promise<Response> {
     },
     database: { ok: databaseOk, tables: tableCount, counts },
     storage: {
-      r2Bound: Boolean(ctx.env.R2),
       aiEncryptionConfigured: Boolean(ctx.env.AI_KEY_ENCRYPTION_KEY),
       adminPepperConfigured: Boolean(ctx.env.ADMIN_KEY_PEPPER),
       bootstrapTokenConfigured: Boolean(ctx.env.BOOTSTRAP_TOKEN),
@@ -860,29 +860,19 @@ export async function handleDbmsRegistry(ctx: RouteContext): Promise<Response> {
   })
 }
 
-/** GET /api/admin/storage — dung lượng dự án trong D1 và đối tượng trong R2. */
+/**
+ * GET /api/admin/storage — dung lượng lưu trong D1: dự án và Kho SQL.
+ * Không còn Cloudflare R2 nên không có đối tượng ngoài database để liệt kê.
+ */
 export async function handleStorage(ctx: RouteContext): Promise<Response> {
   const guarded = await guardAdmin(ctx, { permission: 'storage.manage' })
   if (!guarded.ok) return guarded.response
 
   const projects = await countProjects(ctx.env)
-  let objects: Array<{ key: string; size: number; uploaded: string | null }> | null = null
-  let r2Total = 0
-  let truncated = false
-
-  if (ctx.env.R2) {
-    try {
-      const listing = await ctx.env.R2.list({ limit: 50 })
-      objects = listing.objects.map((item) => ({ key: item.key, size: item.size, uploaded: item.uploaded ?? null }))
-      r2Total = listing.objects.reduce((total, item) => total + item.size, 0)
-      truncated = Boolean(listing.truncated)
-    } catch {
-      objects = null
-    }
-  }
+  const library = await libraryStorageStats(ctx.env)
 
   return jsonResponse({
     d1: { projects: projects.total, projectBytes: projects.bytes },
-    r2: { bound: Boolean(ctx.env.R2), objects, totalBytes: r2Total, truncated },
+    library: { files: library.count, contentBytes: library.contentBytes, legacy: library.legacy },
   })
 }

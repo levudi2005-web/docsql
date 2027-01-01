@@ -79,7 +79,7 @@ Thanh **Nguồn SQL** phía trên trình soạn (`src/components/SqlSourceBar.ts
 
 ## Công nghệ
 
-Vite 8 · React 19 · TypeScript · `@xyflow/react` · `@monaco-editor/react` · `lucide-react` · oxlint · Cloudflare Workers (Static Assets + API) · D1 · R2
+Vite 8 · React 19 · TypeScript · `@xyflow/react` · `@monaco-editor/react` · `lucide-react` · oxlint · Cloudflare Workers (Static Assets + API) · D1 (toàn bộ dữ liệu, kể cả Kho SQL — không cần R2)
 
 ## Lệnh
 
@@ -142,7 +142,6 @@ riêng `/api/*` đi vào Worker (`assets.run_worker_first`).
 # rồi dán vào wrangler.jsonc (d1_databases[0].database_id). UUID toàn số 0 là giá trị mẫu:
 # `npm run verify:deploy` (chạy tự động trước `npm run deploy`) sẽ chặn deploy.
 npx wrangler d1 create docsql-auth            # chỉ khi chưa có database docsql-auth
-npx wrangler r2 bucket create docsql-storage  # tuỳ chọn
 npx wrangler secret put ADMIN_KEY_PEPPER      # bắt buộc, xem docs/AUTH.md §6
 npx wrangler secret put BOOTSTRAP_TOKEN       # để khởi tạo Super Admin
 npm run db:migrate:remote
@@ -205,7 +204,7 @@ worker/                       # Cloudflare Worker API
 migrations/
   0001_auth_foundation.sql    # schema D1 (users, roles, sessions, audit_logs, …)
   0002_admin_ai_system.sql    # level log, khoá dự án, ai_settings/providers/models/credentials/usage
-  0003_ai_history_files_oauth.sql   # hội thoại AI, kho tệp R2, OAuth, DeepSeek mặc định
+  0003_ai_history_files_oauth.sql   # hội thoại AI, kho tệp, OAuth, DeepSeek mặc định
   0004_identity_profiles.sql        # hồ sơ, tuỳ chọn, token đặt lại mật khẩu / xác minh email
   0005_workspaces_projects.sql      # workspace, thành viên, thiết lập/phiên bản/nhật ký dự án
   0006_sql_studio.sql               # thư viện SQL: thư mục, tài liệu, phiên bản, thẻ, lịch sử, mẫu
@@ -214,6 +213,7 @@ migrations/
   0009_notifications_settings.sql   # thông báo, cờ tính năng, cấu hình website, bảo trì
   0010_triggers_constraints.sql     # backfill dữ liệu cũ + trigger + UNIQUE bộ phận
   0011_seed_defaults.sql            # seed quyền, ma trận vai trò–quyền, cấu hình, cờ tính năng
+  0012_library_files_d1_content.sql # Kho SQL lưu nội dung văn bản trong D1 (bỏ R2)
 scripts/
   bootstrap-admin.mjs         # khởi tạo Super Admin đầu tiên
 tests/                        # node --test + D1 giả lập (node:sqlite)
@@ -221,5 +221,5 @@ docs/AUTH.md                  # tài liệu chi tiết xác thực & phân quy�
 docs/ADMIN.md                 # bàn giao hệ thống quản trị & trung tâm AI
 docs/DATABASE.md              # thiết kế CSDL D1: bảng, khoá, ràng buộc, chỉ mục, migration, seed
 public/_headers
-wrangler.jsonc                # Worker + Static Assets + D1 + R2
+wrangler.jsonc                # Worker + Static Assets + D1 (không còn r2_buckets)
 ```

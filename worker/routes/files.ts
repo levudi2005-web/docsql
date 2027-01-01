@@ -9,6 +9,7 @@ import {
   createFile,
   deleteFile,
   findFile,
+  findFileContent,
   isFileFormat,
   listFiles,
   oldestFileForOwner,
@@ -18,10 +19,15 @@ import {
 } from '../repo/files.ts'
 
 /**
- * Kho tệp xuất của người dùng.
+ * Kho SQL của người dùng — tệp văn bản nhỏ (SQL, TXT, JSON, CSV, Markdown, HTML).
  *
- * Nội dung tệp nằm ở R2, metadata ở D1. Mọi thao tác đều kiểm tra quyền sở hữu
- * ở backend (`owner_id` = chủ phiên) — không tin id hay tên tệp do client gửi.
+ * Cả metadata lẫn nội dung nằm trong D1 (`library_files.content`), không dùng
+ * Cloudflare R2. Mọi thao tác đều kiểm tra quyền sở hữu ở backend (`owner_id` =
+ * chủ phiên) — không tin id hay tên tệp do client gửi.
+ *
+ * Tệp nhị phân (PNG/PDF) không được lưu ở đây: chúng được tạo và tải về ngay
+ * trong trình duyệt. Dòng cũ (từ thời còn R2) vẫn xem/đổi tên/xoá được nhưng
+ * không còn nội dung để tải.
  */
 
 const MAX_NAME = 120
@@ -35,6 +41,7 @@ function fileView(row: LibraryFileRow): Record<string, unknown> {
     sizeBytes: row.size_bytes,
     source: row.source,
     preview: row.preview,
+    hasContent: Boolean(row.has_content),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     contentUrl: `/api/files/${row.id}/content`,
@@ -46,35 +53,65 @@ function asciiName(name: string): string {
   return name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '').slice(0, MAX_NAME) || 'file'
 }
 
+/** Đuôi tệp của một định dạng (dòng cũ `png`/`pdf` giữ nguyên đuôi của chính nó). */
+function extOf(format: LibraryFileRow['format']): string {
+  return isFileFormat(format) ? FILE_FORMATS[format].ext : format
+}
+
 /** Bỏ ký tự đường dẫn / điều khiển và bảo đảm có đuôi đúng định dạng. */
-function sanitizeFileName(raw: string, format: FileFormat): string {
+function sanitizeFileName(raw: string, ext: string): string {
   const base = raw
     .replace(/[\\/:*?"<>|]/g, ' ')
+    // oxlint-disable-next-line eslint/no-control-regex -- cố ý: loại ký tự điều khiển khỏi tên tệp
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_NAME)
   const name = base || `sql-studio-${Date.now()}`
-  return /\.[a-z0-9]{2,5}$/i.test(name) ? name : `${name}.${FILE_FORMATS[format].ext}`
+  return /\.[a-z0-9]{2,5}$/i.test(name) ? name : `${name}.${ext}`
 }
 
-/** Kiểm tra "chữ ký" tệp để không lưu nhầm nội dung khác định dạng khai báo. */
-function signatureMatches(format: FileFormat, bytes: Uint8Array): boolean {
-  if (format === 'png') return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
-  if (format === 'pdf') return new TextDecoder().decode(bytes.slice(0, 5)) === '%PDF-'
-  const head = new TextDecoder().decode(bytes.slice(0, 512)).toLowerCase()
-  return head.includes('<!doctype html') || head.includes('<html') || head.includes('<')
+/**
+ * Chỉ nhận văn bản UTF-8: giải mã nghiêm ngặt (byte không hợp lệ ⇒ null) và
+ * chặn byte NUL — dấu hiệu của tệp nhị phân. Nội dung nhị phân không được lưu
+ * vào D1 vì mỗi dòng chỉ tối đa 2 MB.
+ */
+function decodeText(bytes: Uint8Array): string | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return text.includes('\u0000') ? null : text
+  } catch {
+    return null
+  }
 }
 
-function textPreview(format: FileFormat, bytes: Uint8Array): string | null {
-  if (format !== 'html') return null
-  // Chỉ giữ phần chữ để hiển thị trước; không lưu toàn bộ nội dung vào D1.
-  const text = new TextDecoder().decode(bytes.slice(0, 4_000))
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+/** Kiểm tra nội dung khớp định dạng khai báo để không lưu tệp "đội lốt". */
+function contentMatches(format: FileFormat, content: string): boolean {
+  if (format === 'html') {
+    const head = content.slice(0, 1024).toLowerCase()
+    return head.includes('<!doctype html') || head.includes('<html') || head.includes('<')
+  }
+  if (format === 'json') {
+    try {
+      JSON.parse(content)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+/** Đoạn chữ xem trước (HTML: bỏ thẻ; văn bản khác: gộp khoảng trắng). */
+function textPreview(format: FileFormat, content: string): string | null {
+  const head = content.slice(0, 4_000)
+  const text = (format === 'html'
+    ? head
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+    : head
+  ).replace(/\s+/g, ' ').trim()
   return text.slice(0, 600) || null
 }
 
@@ -97,20 +134,17 @@ export async function handleListFiles(ctx: RouteContext): Promise<Response> {
     limit,
     offset,
     quota: { used, max: MAX_FILES_PER_USER },
-    storageAvailable: Boolean(ctx.env.R2?.put && ctx.env.R2?.get),
   })
 }
 
 /**
- * POST /api/files?name=…&format=html|png|pdf&source=… — lưu tệp xuất vào kho.
- * Thân yêu cầu là đúng nội dung tệp (nhị phân), không bọc JSON/base64.
+ * POST /api/files?name=…&format=sql|txt|json|csv|md|html&source=… — lưu tệp văn
+ * bản vào kho. Thân yêu cầu là đúng nội dung tệp (UTF-8), không bọc JSON/base64.
+ * Nội dung được ghi thẳng vào D1 (`library_files.content`).
  */
 export async function handleUploadFile(ctx: RouteContext): Promise<Response> {
   const guarded = await guardUser(ctx)
   if (!guarded.ok) return guarded.response
-
-  const r2 = ctx.env.R2
-  if (!r2?.put || !r2?.get) return errorResponse('storage_unavailable', { message: 'r2_not_bound' })
 
   const formatRaw = (ctx.url.searchParams.get('format') ?? '').toLowerCase()
   if (!isFileFormat(formatRaw)) return errorResponse('bad_request', { message: 'format_invalid' })
@@ -121,41 +155,37 @@ export async function handleUploadFile(ctx: RouteContext): Promise<Response> {
   if (bytes.byteLength > spec.maxBytes) {
     return errorResponse('bad_request', { status: 413, message: 'file_too_large' })
   }
-  if (!signatureMatches(formatRaw, bytes)) {
+  const content = decodeText(bytes)
+  if (content === null) return errorResponse('bad_request', { message: 'file_not_text' })
+  if (!contentMatches(formatRaw, content)) {
     return errorResponse('bad_request', { message: 'file_signature_mismatch' })
   }
 
   const ownerId = guarded.session.userId
-  const name = sanitizeFileName(ctx.url.searchParams.get('name') ?? '', formatRaw)
+  const name = sanitizeFileName(ctx.url.searchParams.get('name') ?? '', spec.ext)
   const source = (ctx.url.searchParams.get('source') ?? '').slice(0, 40) || null
 
-  // Hạn mức số tệp: vượt thì bỏ tệp cũ nhất của chính người dùng (không đụng tệp người khác).
+  // Hạn mức số tệp: vượt thì bỏ tệp cũ nhất của chính người dùng (không đụng tệp
+  // người khác). Nội dung nằm cùng dòng nên xoá dòng là giải phóng dung lượng.
   const used = await countFilesForOwner(ctx.env, ownerId)
   if (used >= MAX_FILES_PER_USER) {
     const oldest = await oldestFileForOwner(ctx.env, ownerId)
-    if (oldest) {
-      await deleteFile(ctx.env, oldest.id)
-      try {
-        await r2.delete(oldest.storage_key)
-      } catch {
-        // bỏ qua: metadata đã xoá
-      }
-    }
+    if (oldest) await deleteFile(ctx.env, oldest.id)
   }
 
-  const row = await createFile(ctx.env, {
-    ownerId,
-    name,
-    format: formatRaw,
-    sizeBytes: bytes.byteLength,
-    source,
-    preview: textPreview(formatRaw, bytes),
-  })
-
+  let row: LibraryFileRow
   try {
-    await r2.put(row.storage_key, bytes, { httpMetadata: { contentType: spec.mime } })
+    row = await createFile(ctx.env, {
+      ownerId,
+      name,
+      format: formatRaw,
+      content,
+      sizeBytes: bytes.byteLength,
+      source,
+      preview: textPreview(formatRaw, content),
+    })
   } catch {
-    await deleteFile(ctx.env, row.id)
+    // D1 từ chối ghi (ví dụ vượt 2 MB/dòng) — báo lỗi thật, không giả vờ thành công.
     return errorResponse('storage_unavailable', { message: 'upload_failed' })
   }
 
@@ -182,15 +212,15 @@ export async function handleGetFileContent(ctx: RouteContext): Promise<Response>
   const row = await findFile(ctx.env, ctx.params.id)
   if (!row || row.owner_id !== guarded.session.userId) return errorResponse('not_found')
 
-  const r2 = ctx.env.R2
-  if (!r2?.get) return errorResponse('storage_unavailable', { message: 'r2_not_bound' })
-  const object = await r2.get(row.storage_key)
-  if (!object) return errorResponse('not_found', { message: 'file_content_missing' })
+  // Nội dung nằm trong D1; dòng cũ (từ thời R2) không còn nội dung ⇒ báo rõ ràng.
+  const content = await findFileContent(ctx.env, row.id, guarded.session.userId)
+  if (content === null) return errorResponse('not_found', { message: 'file_content_missing' })
 
   const inline = ctx.url.searchParams.get('inline') === '1' && row.format !== 'html'
+  const body = new TextEncoder().encode(content)
   const headers: Record<string, string> = {
     'content-type': row.mime,
-    'content-length': String(row.size_bytes),
+    'content-length': String(body.byteLength),
     'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
     'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${asciiName(row.name)}"; filename*=UTF-8''${encodeURIComponent(row.name)}`,
@@ -198,7 +228,7 @@ export async function handleGetFileContent(ctx: RouteContext): Promise<Response>
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
     'x-frame-options': 'SAMEORIGIN',
   }
-  return new Response(object.body as BodyInit, { status: 200, headers })
+  return new Response(body, { status: 200, headers })
 }
 
 /** PATCH /api/files/:id — đổi tên tệp. */
@@ -214,12 +244,12 @@ export async function handleRenameFile(ctx: RouteContext): Promise<Response> {
   const raw = stringField(body, 'name', MAX_NAME)
   if (!raw) return errorResponse('bad_request', { message: 'name_required' })
 
-  const updated = await renameFile(ctx.env, existing.id, sanitizeFileName(raw, existing.format))
+  const updated = await renameFile(ctx.env, existing.id, sanitizeFileName(raw, extOf(existing.format)))
   if (!updated) return errorResponse('not_found')
   return jsonResponse({ file: fileView(updated) })
 }
 
-/** DELETE /api/files/:id — xoá tệp khỏi kho và khỏi R2. */
+/** DELETE /api/files/:id — xoá tệp khỏi kho (nội dung nằm cùng dòng trong D1). */
 export async function handleDeleteFile(ctx: RouteContext): Promise<Response> {
   const guarded = await guardUser(ctx)
   if (!guarded.ok) return guarded.response
@@ -228,11 +258,6 @@ export async function handleDeleteFile(ctx: RouteContext): Promise<Response> {
   if (!existing || existing.owner_id !== guarded.session.userId) return errorResponse('not_found')
 
   await deleteFile(ctx.env, existing.id)
-  try {
-    await ctx.env.R2?.delete(existing.storage_key)
-  } catch {
-    // metadata đã xoá; đối tượng mồ côi sẽ được dọn sau
-  }
   await auditEvent(ctx, {
     actorType: 'user',
     actorId: guarded.session.userId,

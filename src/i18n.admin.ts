@@ -281,7 +281,6 @@ export const adminMessages = {
   'adm.security.missing': ['Thiếu', 'Missing'],
   'adm.security.pepper': ['ADMIN_KEY_PEPPER', 'ADMIN_KEY_PEPPER'],
   'adm.security.aiEncryption': ['AI_KEY_ENCRYPTION_KEY', 'AI_KEY_ENCRYPTION_KEY'],
-  'adm.security.r2': ['R2 bucket', 'R2 bucket'],
   'adm.security.bootstrapToken': ['BOOTSTRAP_TOKEN', 'BOOTSTRAP_TOKEN'],
   'adm.security.aiLimits': ['Hạn mức AI', 'AI limits'],
   'adm.security.aiLimitsValue': ['Ngày: {daily} · Người dùng/ngày: {user} · Token/ngày: {tokens}', 'Daily: {daily} · Per user/day: {user} · Tokens/day: {tokens}'],

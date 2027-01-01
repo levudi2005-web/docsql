@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import type { D1Database, D1PreparedStatement, D1Result, Env, R2BucketLike, R2ObjectBodyLike, R2ObjectLike } from '../worker/types.ts'
+import type { D1Database, D1PreparedStatement, D1Result, Env } from '../worker/types.ts'
 
 /**
  * D1 giả lập chạy trên SQLite thật (node:sqlite). Nhờ vậy các test gọi đúng
@@ -79,50 +79,9 @@ export class SqliteD1 implements D1Database {
 }
 
 /**
- * R2 giả lập trong bộ nhớ: đủ `put`/`get`/`delete`/`list` để kiểm tra Kho tệp
- * xuất mà không cần Cloudflare. Khoá lưu đúng như thật (`files/<ownerId>/<id>.<ext>`).
+ * Không còn R2 giả lập: Kho SQL lưu cả metadata lẫn nội dung trong D1, nên mọi
+ * test dùng đúng `SqliteD1` ở trên (SQL thật, ràng buộc thật).
  */
-export class FakeR2 implements R2BucketLike {
-  private readonly store = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: string }>()
-
-  async put(
-    key: string,
-    value: ArrayBuffer | Uint8Array | string,
-    options?: { httpMetadata?: { contentType?: string } },
-  ): Promise<unknown> {
-    const bytes = typeof value === 'string'
-      ? new TextEncoder().encode(value)
-      : value instanceof Uint8Array ? value : new Uint8Array(value)
-    this.store.set(key, { bytes, contentType: options?.httpMetadata?.contentType, uploaded: new Date().toISOString() })
-    return { key, size: bytes.byteLength }
-  }
-
-  async get(key: string): Promise<R2ObjectBodyLike | null> {
-    const item = this.store.get(key)
-    if (!item) return null
-    return { body: item.bytes, size: item.bytes.byteLength, httpMetadata: { contentType: item.contentType } }
-  }
-
-  async delete(key: string): Promise<void> {
-    this.store.delete(key)
-  }
-
-  async list(options: { limit?: number; prefix?: string } = {}): Promise<{ objects: R2ObjectLike[]; truncated?: boolean }> {
-    const objects = [...this.store.entries()]
-      .filter(([key]) => (options.prefix ? key.startsWith(options.prefix) : true))
-      .slice(0, options.limit ?? 1000)
-      .map(([key, item]) => ({ key, size: item.bytes.byteLength, uploaded: item.uploaded }))
-    return { objects, truncated: false }
-  }
-
-  keys(): string[] {
-    return [...this.store.keys()]
-  }
-
-  size(): number {
-    return this.store.size
-  }
-}
 
 export const TEST_PEPPER = 'test-pepper-value-with-enough-entropy-0123456789'
 export const TEST_BOOTSTRAP_TOKEN = 'bootstrap-token-for-tests-0123456789'

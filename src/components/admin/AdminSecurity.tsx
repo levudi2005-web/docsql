@@ -19,7 +19,7 @@ import {
 type SystemResponse = {
   app: { version: string; environment: string; uptimeSeconds: number; bootedAt: number; serverTime: number }
   database: { ok: boolean; tables: number; counts: { users: number; projects: number; auditLogs: number; aiLogs: number; adminSessions: number; userSessions: number } }
-  storage: { r2Bound: boolean; aiEncryptionConfigured: boolean; adminPepperConfigured: boolean; bootstrapTokenConfigured: boolean }
+  storage: { aiEncryptionConfigured: boolean; adminPepperConfigured: boolean; bootstrapTokenConfigured: boolean }
   ai: {
     enabled: boolean
     disabledReason: string
@@ -50,7 +50,7 @@ type DbmsResponse = {
 
 type StorageResponse = {
   d1: { projects: number; projectBytes: number }
-  r2: { bound: boolean; objects: Array<{ key: string; size: number }> | null; totalBytes: number }
+  library: { files: number; contentBytes: number; legacy: number }
 }
 
 export function AdminSecurity() {
@@ -139,7 +139,6 @@ export function AdminSecurity() {
           <dt>{t('adm.settings.secretTitle')}</dt><dd>{flag(data.security.secretKeyConfigured)}</dd>
           <dt>{t('adm.security.pepper')}</dt><dd>{flag(data.storage.adminPepperConfigured)}</dd>
           <dt>{t('adm.security.aiEncryption')}</dt><dd>{flag(data.storage.aiEncryptionConfigured)}</dd>
-          <dt>{t('adm.security.r2')}</dt><dd>{flag(data.storage.r2Bound)}</dd>
           <dt>{t('adm.security.bootstrapToken')}</dt><dd>{flag(data.storage.bootstrapTokenConfigured)}</dd>
           <dt>{t('adm.security.aiLimits')}</dt>
           <dd>
@@ -199,7 +198,12 @@ export function AdminSecurity() {
             <span className="adm-note">
               {t('adm.storage.bytes', { bytes: formatBytes(storage.data.d1.projectBytes) })} · {formatNumber(storage.data.d1.projects)}
             </span>
-            <span className="adm-note">{t('adm.storage.r2')}: {storage.data.r2.bound ? formatBytes(storage.data.r2.totalBytes) : t('adm.storage.r2None')}</span>
+            <span className="adm-note">
+              {t('adm.storage.library')}: {formatBytes(storage.data.library.contentBytes)} · {formatNumber(storage.data.library.files)}
+            </span>
+            {storage.data.library.legacy > 0 && (
+              <span className="adm-note">{t('adm.storage.legacy', { count: formatNumber(storage.data.library.legacy) })}</span>
+            )}
           </div>
         </AdminCard>
       )}
