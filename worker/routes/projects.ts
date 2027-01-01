@@ -3,6 +3,8 @@ import { auditEvent } from '../lib/audit.ts'
 import { errorResponse, jsonResponse, readJson, stringField } from '../lib/http.ts'
 import { guardUser } from '../lib/guards.ts'
 import { createProject, deleteProject, findProject, listProjectsByOwner, updateProject } from '../repo/projects.ts'
+import { findSqlWorkspaceByProject } from '../repo/sqlWorkspaces.ts'
+import { deleteWorkspaceStorage } from './sql.ts'
 
 const MAX_PROJECT_BYTES = 1_000_000
 
@@ -112,6 +114,12 @@ export async function handleUpdateProject(ctx: RouteContext): Promise<Response> 
   const body = await readJson<Record<string, unknown>>(ctx.request)
   if (!body) return errorResponse('bad_request')
 
+  const requestedDbms = stringField(body, 'dbms', 40)
+  if (requestedDbms && requestedDbms.toLowerCase() !== 'sqlite'
+    && await findSqlWorkspaceByProject(ctx.env, existing.id)) {
+    return errorResponse('conflict', { message: 'delete_or_reassign_sql_workspace_first' })
+  }
+
   const data = typeof body.data === 'string' ? body.data : undefined
   if (data && data.length > MAX_PROJECT_BYTES) return errorResponse('bad_request', { message: 'project_too_large' })
 
@@ -136,6 +144,10 @@ export async function handleDeleteProject(ctx: RouteContext): Promise<Response> 
   if (!existing || existing.owner_id !== guarded.session.userId) return errorResponse('not_found')
   if (existing.locked_at) return lockedResponse(existing)
 
+  const sqlWorkspace = await findSqlWorkspaceByProject(ctx.env, existing.id)
+  if (sqlWorkspace && !(await deleteWorkspaceStorage(ctx, sqlWorkspace))) {
+    return errorResponse('storage_unavailable', { message: 'sql_workspace_cleanup_failed' })
+  }
   await deleteProject(ctx.env, existing.id)
   await auditEvent(ctx, {
     actorType: 'user',

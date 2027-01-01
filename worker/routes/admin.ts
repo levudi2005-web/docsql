@@ -26,6 +26,8 @@ import { libraryStorageStats } from '../repo/files.ts'
 import { countAdmins, findUserById, getUserRoles, listAdmins, listUsers, setUserRoles, setUserStatus } from '../repo/users.ts'
 import { usageForUser } from '../repo/ai.ts'
 import { loadAiSettings } from '../lib/aiSettings.ts'
+import { findSqlWorkspaceByProject } from '../repo/sqlWorkspaces.ts'
+import { deleteWorkspaceStorage } from './sql.ts'
 
 /** Mốc thời gian khởi động isolate — dùng cho "thời gian hoạt động" ở trang Hệ thống. */
 const BOOT_AT = nowSeconds()
@@ -708,6 +710,11 @@ export async function handleDeleteProject(ctx: RouteContext): Promise<Response> 
   const confirm = (ctx.url.searchParams.get('confirm') ?? '').trim()
   if (confirm !== project.name) return errorResponse('bad_request', { message: 'confirm_project_name' })
   if (project.locked_at) return errorResponse('conflict', { message: 'unlock_project_first' })
+
+  const sqlWorkspace = await findSqlWorkspaceByProject(ctx.env, projectId)
+  if (sqlWorkspace && !(await deleteWorkspaceStorage(ctx, sqlWorkspace))) {
+    return errorResponse('storage_unavailable', { message: 'sql_workspace_cleanup_failed' })
+  }
 
   // Ghi lại bản tóm tắt trước khi xoá để còn dấu vết kiểm toán.
   await auditEvent(ctx, {

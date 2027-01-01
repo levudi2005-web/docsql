@@ -3,7 +3,8 @@
  * dùng tới để không phụ thuộc gói @cloudflare/workers-types và để bộ test Node
  * (node:sqlite) có thể thay thế D1 bằng một adapter tương thích.
  *
- * Toàn bộ dữ liệu (kể cả nội dung Kho SQL) nằm trong D1 — không còn binding R2.
+ * D1 lưu dữ liệu hệ thống và metadata. SQL tùy ý chỉ chạy trong Durable Object
+ * SQLite riêng của workspace; không còn binding R2.
  */
 
 export type D1Meta = { changes?: number; last_row_id?: number; duration?: number }
@@ -23,8 +24,20 @@ export type D1Database = {
   exec: (query: string) => Promise<unknown>
 }
 
+export type SqlWorkspaceId = { toString: () => string }
+
+export type SqlWorkspaceStub = {
+  fetch: (request: Request) => Promise<Response>
+}
+
+export type SqlWorkspaceNamespace = {
+  idFromName: (name: string) => SqlWorkspaceId
+  get: (id: SqlWorkspaceId) => SqlWorkspaceStub
+}
+
 export type Env = {
   DB: D1Database
+  SQL_WORKSPACE_DB?: SqlWorkspaceNamespace
   ASSETS?: { fetch: (request: Request) => Promise<Response> }
   /** Worker secret: pepper cho HMAC-SHA-256 của Admin Secret Key. Bắt buộc để bật luồng Admin. */
   ADMIN_KEY_PEPPER?: string

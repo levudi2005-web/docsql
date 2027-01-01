@@ -93,7 +93,7 @@ function AppShell() {
         onOpenAssistant={() => setAssistantOpen(true)}
         onOpenLibrary={() => setLibraryOpen(true)}
         onOpenFiles={() => setFilesOpen(true)}
-        onOpenAuth={() => setLibraryOpen(true)}
+        onOpenAuth={() => navigate('/login')}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
       />
@@ -148,6 +148,10 @@ function AppShell() {
           }}
           onClose={() => setLibraryOpen(false)}
           onToast={showToast}
+          onSignIn={() => {
+            setLibraryOpen(false)
+            navigate('/login')
+          }}
         />
       )}
       {filesOpen && <FileLibraryModal onClose={() => setFilesOpen(false)} onToast={showToast} />}

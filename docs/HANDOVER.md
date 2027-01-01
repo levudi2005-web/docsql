@@ -82,8 +82,9 @@ Cập nhật: 01/01/2027 · Nhánh làm việc: cây làm việc cục bộ (ch�
   lập AI/workspace cá nhân cho tài khoản mới.
 - Kiểm thử: `tests/database-schema.test.ts` (10 ca: bảng/khoá/chỉ mục, FK, UNIQUE/CHECK/JSON,
   ON DELETE, audit append-only, seed khớp RBAC, `request_id`, cô lập 2 tài khoản, tổng hợp ngày).
-- Bảng đã sẵn sàng nhưng **chưa có API/UI** (chờ tính năng): thư viện SQL, chia sẻ
-  workspace/dự án, thông báo, token đặt lại mật khẩu/xác minh email, tệp đính kèm AI.
+- Đã có API/UI cho SQL workspace SQLite riêng biệt (`/api/sql/*`); dữ liệu sandbox không chạy trên
+  D1 hệ thống. Các hạng mục vẫn chưa có API/UI: chia sẻ workspace/dự án, thông báo, token đặt lại
+  mật khẩu/xác minh email, tệp đính kèm AI.
   Danh sách đầy đủ ở `docs/DATABASE.md` §16.
 
 ## 2. Cần cấu hình thật (chưa thể kiểm chứng nếu không có khoá)

@@ -10,6 +10,8 @@ import * as auth from './routes/auth.ts'
 import * as files from './routes/files.ts'
 import * as oauth from './routes/oauth.ts'
 import * as projects from './routes/projects.ts'
+import * as sql from './routes/sql.ts'
+import * as sqlAdmin from './routes/sqlAdmin.ts'
 import {
   captureSystemMetrics,
   pruneApiRequestLogs,
@@ -77,6 +79,8 @@ const ROUTES: Route[] = [
   route('DELETE', '/api/admin/projects/:id', admin.handleDeleteProject),
   route('GET', '/api/admin/dbms', admin.handleDbmsRegistry),
   route('GET', '/api/admin/storage', admin.handleStorage),
+  route('GET', '/api/admin/sql/workspaces', sqlAdmin.handleListSqlWorkspaces),
+  route('DELETE', '/api/admin/sql/workspaces/:id', sqlAdmin.handleDeleteSqlWorkspace),
 
   // ------------------------------------------------ Admin API — AI center ----
   route('GET', '/api/admin/ai', adminAi.handleAiOverview),
@@ -130,7 +134,20 @@ const ROUTES: Route[] = [
   route('PATCH', '/api/projects/:id', projects.handleUpdateProject),
   route('DELETE', '/api/projects/:id', projects.handleDeleteProject),
   route('POST', '/api/telemetry/conversion', projects.handleConversionTelemetry),
+
+  // ------------------------------------------------------- User SQL sandbox ---
+  route('GET', '/api/sql/workspaces', sql.handleListWorkspaces),
+  route('POST', '/api/sql/workspaces', sql.handleCreateWorkspace),
+  route('GET', '/api/sql/saved-queries', sql.handleListSavedQueries),
+  route('POST', '/api/sql/saved-queries', sql.handleSaveQuery),
+  route('DELETE', '/api/sql/saved-queries/:id', sql.handleDeleteSavedQuery),
+  route('GET', '/api/sql/workspaces/:id/tables', sql.handleWorkspaceTables),
+  route('GET', '/api/sql/workspaces/:id/schema', sql.handleWorkspaceSchema),
+  route('POST', '/api/sql/workspaces/:id/execute', sql.handleExecuteSql),
+  route('GET', '/api/sql/workspaces/:id/history', sql.handleListWorkspaceHistory),
 ]
+
+export { SqlWorkspaceDatabase } from './sql/WorkspaceDatabase.ts'
 
 function matchPath(routePath: string[], segments: string[]): Record<string, string> | null {
   if (routePath.length !== segments.length) return null

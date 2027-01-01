@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { Monaco } from '@monaco-editor/react'
 import {
   ArrowDownRight,
@@ -28,7 +28,7 @@ import {
 } from 'lucide-react'
 import { useUserAuth } from '../auth/UserAuth'
 import { useI18n } from '../i18n'
-import { useCurrentAccount } from '../lib/library/store'
+import { ApiError, api } from '../lib/api'
 import { DBMS_INFO } from '../model/dbms'
 import { getProjectCurrentVersion, getProjectModel, setActiveProject, useConversionStore } from '../model/projectStore'
 import { slugifyFilename } from '../lib/export'
@@ -37,7 +37,7 @@ import { ExportMenu } from './ExportMenu'
 import { SqlSourceBar } from './SqlSourceBar'
 
 const Editor = lazy(() => import('@monaco-editor/react'))
-export const defaultSqlQuery = 'SELECT\n  u.full_name,\n  COUNT(o.id) AS total_orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nGROUP BY u.id, u.full_name\nORDER BY total_orders DESC\nLIMIT 10;'
+export const defaultSqlQuery = "SELECT name, type\nFROM sqlite_schema\nWHERE type IN ('table', 'view')\nORDER BY name;"
 
 /* Monaco paints syntax tokens with inline styles, so it cannot read `var(--token)`.
    The two editor themes therefore mirror the token palette as literals (see
@@ -357,38 +357,275 @@ function ActivityItem({ icon, title, detail, time }: { icon: React.ReactNode; ti
   return <div className="activity-item"><div className="activity-icon">{icon}</div><div className="activity-copy"><strong>{title}</strong><span>{detail}</span></div><time>{time}</time></div>
 }
 
+type SqlWorkspaceView = { id: string; projectId: string; name: string; engine: 'sqlite'; locked: boolean }
+type SqlResultCell = string | number | boolean | null
+type SqlStatementResult = { columns: string[]; rows: Array<Record<string, SqlResultCell>>; rowsWritten: number; truncated: boolean }
+type SqlExecution = {
+  ok: true
+  engine: 'SQLite'
+  statementCount: number
+  results: SqlStatementResult[]
+  rowCount: number
+  truncated: boolean
+  durationMs: number
+  databaseSizeBytes: number
+  databaseLimitBytes: number
+  historyRecorded: boolean
+}
+type SqlHistoryEntry = {
+  id: string
+  sql: string
+  status: 'success' | 'error'
+  duration_ms: number
+  row_count: number
+  truncated: number
+  error_message: string | null
+  executed_at: number
+}
+type SqlColumn = { name: string; type: string; notnull: number; pk: number }
+type SqlTablesResponse = {
+  engine: 'SQLite'
+  databaseSizeBytes: number
+  databaseLimitBytes: number
+  tables: Array<{ name: string; type: string }>
+}
+
 function SqlPlayground({ dark, onToast, query, onQueryChange, onOpenLibrary }: { dark: boolean; onToast: (message: string) => void; query: string; onQueryChange: (value: string) => void; onOpenLibrary: () => void }) {
   const { t } = useI18n()
+  const { status, user } = useUserAuth()
   const [tab, setTab] = useState<'results' | 'messages'>('results')
-  const account = useCurrentAccount()
-  const store = useConversionStore()
-  const activeProject = store.projects.find((project) => project.id === store.activeProjectId) ?? store.projects[0]
+  const [workspaces, setWorkspaces] = useState<SqlWorkspaceView[]>([])
+  const [workspaceId, setWorkspaceId] = useState('')
+  const [newWorkspaceName, setNewWorkspaceName] = useState('')
+  const [tables, setTables] = useState<SqlTablesResponse['tables']>([])
+  const [databaseSizeBytes, setDatabaseSizeBytes] = useState(0)
+  const [databaseLimitBytes, setDatabaseLimitBytes] = useState(1024 * 1024)
+  const [connectionState, setConnectionState] = useState<'idle' | 'connecting' | 'connected' | 'failed'>('idle')
+  const [connectionError, setConnectionError] = useState('')
+  const [execution, setExecution] = useState<SqlExecution | null>(null)
+  const [executionError, setExecutionError] = useState('')
+  const [running, setRunning] = useState(false)
+  const [history, setHistory] = useState<SqlHistoryEntry[]>([])
+  const [expandedTables, setExpandedTables] = useState<string[]>([])
+  const [schemas, setSchemas] = useState<Record<string, SqlColumn[]>>({})
+  const [schemaErrors, setSchemaErrors] = useState<Record<string, string>>({})
   const editorRef = useRef<HTMLDivElement>(null)
+  const selectedWorkspace = workspaces.find((item) => item.id === workspaceId)
+  const connected = status === 'authenticated' && connectionState === 'connected' && Boolean(selectedWorkspace)
+
+  useEffect(() => {
+    if (status !== 'authenticated') {
+      setWorkspaces([])
+      setWorkspaceId('')
+      setConnectionState(status === 'loading' ? 'connecting' : 'idle')
+      return
+    }
+    let active = true
+    setConnectionState('connecting')
+    setConnectionError('')
+    api.get<{ workspaces: SqlWorkspaceView[] }>('/api/sql/workspaces')
+      .then(({ workspaces: rows }) => {
+        if (!active) return
+        setWorkspaces(rows)
+        setWorkspaceId((current) => rows.some((item) => item.id === current) ? current : (rows[0]?.id ?? ''))
+      })
+      .catch((failure: unknown) => {
+        if (!active) return
+        setConnectionState('failed')
+        setConnectionError(failure instanceof ApiError ? failure.message : 'workspace_list_failed')
+      })
+    return () => { active = false }
+  }, [status])
+
+  useEffect(() => {
+    if (status !== 'authenticated' || !workspaceId) {
+      setTables([])
+      setHistory([])
+      setSchemas({})
+      setExpandedTables([])
+      setConnectionState(status === 'loading' ? 'connecting' : 'idle')
+      return
+    }
+    let active = true
+    setConnectionState('connecting')
+    setConnectionError('')
+    setExecution(null)
+    setExecutionError('')
+    setHistory([])
+    setSchemas({})
+    setExpandedTables([])
+    api.get<SqlTablesResponse>(`/api/sql/workspaces/${encodeURIComponent(workspaceId)}/tables`)
+      .then((response) => {
+        if (!active) return
+        setTables(response.tables)
+        setConnectionState('connected')
+        setDatabaseSizeBytes(response.databaseSizeBytes)
+        setDatabaseLimitBytes(response.databaseLimitBytes)
+        return api.get<{ history: SqlHistoryEntry[] }>(`/api/sql/workspaces/${encodeURIComponent(workspaceId)}/history`)
+          .then((historyResponse) => {
+            if (active) setHistory(historyResponse.history)
+          })
+          .catch((failure: unknown) => {
+            if (active) setConnectionError(failure instanceof ApiError ? failure.message : 'history_load_failed')
+          })
+      })
+      .catch((failure: unknown) => {
+        if (!active) return
+        setConnectionState('failed')
+        setConnectionError(failure instanceof ApiError ? failure.message : 'workspace_connection_failed')
+        setTables([])
+      })
+    return () => { active = false }
+  }, [status, workspaceId, workspaces])
+
+  const createWorkspace = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = newWorkspaceName.trim()
+    if (!name || running) return
+    setRunning(true)
+    setConnectionError('')
+    try {
+      const response = await api.post<{ workspace: SqlWorkspaceView }>('/api/sql/workspaces', { name }, 'user')
+      setWorkspaces((current) => [response.workspace, ...current])
+      setWorkspaceId(response.workspace.id)
+      setNewWorkspaceName('')
+      onToast(t('pg.workspaceCreated', { name: response.workspace.name }))
+    } catch (failure) {
+      setConnectionError(failure instanceof ApiError ? failure.message : 'workspace_create_failed')
+      setConnectionState('failed')
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const execute = async () => {
+    if (!connected || running || !query.trim()) return
+    setRunning(true)
+    setExecution(null)
+    setExecutionError('')
+    setTab('results')
+    try {
+      const response = await api.post<SqlExecution>(
+        `/api/sql/workspaces/${encodeURIComponent(workspaceId)}/execute`,
+        { sql: query },
+        'user',
+      )
+      setExecution(response)
+      setDatabaseSizeBytes(response.databaseSizeBytes)
+      setDatabaseLimitBytes(response.databaseLimitBytes)
+      if (!response.historyRecorded) setExecutionError(t('pg.historyNotSaved'))
+      const historyResponse = await api.get<{ history: SqlHistoryEntry[] }>(
+        `/api/sql/workspaces/${encodeURIComponent(workspaceId)}/history`,
+      )
+      setHistory(historyResponse.history)
+    } catch (failure) {
+      setExecutionError(failure instanceof ApiError ? failure.message : 'sql_execution_failed')
+      setTab('messages')
+      const historyResponse = await api.get<{ history: SqlHistoryEntry[] }>(
+        `/api/sql/workspaces/${encodeURIComponent(workspaceId)}/history`,
+      ).catch(() => null)
+      if (historyResponse) setHistory(historyResponse.history)
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const toggleSchema = async (table: string) => {
+    if (expandedTables.includes(table)) {
+      setExpandedTables((current) => current.filter((name) => name !== table))
+      return
+    }
+    setExpandedTables((current) => [...current, table])
+    if (schemas[table]) return
+    try {
+      const response = await api.get<{ columns: SqlColumn[] }>(
+        `/api/sql/workspaces/${encodeURIComponent(workspaceId)}/schema?table=${encodeURIComponent(table)}`,
+      )
+      setSchemas((current) => ({ ...current, [table]: response.columns }))
+      setSchemaErrors((current) => ({ ...current, [table]: '' }))
+    } catch (failure) {
+      setSchemaErrors((current) => ({
+        ...current,
+        [table]: failure instanceof ApiError ? failure.message : 'schema_load_failed',
+      }))
+    }
+  }
+
+  const connectionLabel = status === 'loading' || connectionState === 'connecting'
+    ? t('pg.connecting')
+    : status !== 'authenticated'
+      ? t(status === 'unavailable' ? 'pg.serverUnavailable' : 'pg.signInRequired')
+      : connectionState === 'connected'
+        ? t('pg.connected')
+        : connectionState === 'failed'
+          ? t('pg.connectionFailed')
+          : t('pg.noDb')
+  const exportName = selectedWorkspace?.name ?? t('pg.title')
+
   return (
     <div className="standard-page playground-page">
       <PageBar title={t('pg.title')}>
-        <span className="connection-badge"><i /> {t('pg.noDb')}</span>
+        <span className={`connection-badge ${connected ? 'is-connected' : connectionState === 'failed' ? 'is-failed' : ''}`}><i /> {connectionLabel}</span>
       </PageBar>
       <div className="playground-layout">
         <section className="playground-main surface-card" ref={editorRef}>
           <div className="query-toolbar">
-            <div className="query-database"><Database size={15} /><span>{activeProject.name}</span><ChevronDown size={14} /></div>
+            <label className="query-database" aria-label={t('pg.workspace')}>
+              <Database size={15} />
+              <select value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} disabled={workspaces.length === 0}>
+                {workspaces.length === 0
+                  ? <option value="">{t('pg.noWorkspace')}</option>
+                  : workspaces.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+              <ChevronDown size={14} />
+            </label>
+            <span className="sql-engine-badge">SQLite</span>
             <div className="toolbar-spacer" />
             <ExportMenu
               onToast={onToast}
               getSource={() => ({
-                title: `${activeProject.name} · ${t('pg.title')}`,
-                filename: `${slugifyFilename(activeProject.name)}-query`,
+                title: `${exportName} · ${t('pg.title')}`,
+                filename: `${slugifyFilename(exportName)}-query`,
                 element: editorRef.current,
               })}
             />
             <button type="button" className="button button-quiet" onClick={() => onQueryChange('')}><RefreshCw size={14} /> {t('pg.clear')}</button>
             <button type="button" className="button button-quiet" onClick={() => onQueryChange(query.trim())}><Braces size={14} /> {t('pg.format')}</button>
-            <button type="button" className="button button-primary" onClick={() => onToast(t('pg.runToast'))}><Play size={14} fill="currentColor" /> {t('pg.run')}</button>
+            <button type="button" className="button button-primary" disabled={!connected || running || !query.trim()} onClick={() => { void execute() }}>
+              <Play size={14} fill="currentColor" /> {running ? t('pg.running') : t('pg.run')}
+            </button>
           </div>
+          {status === 'authenticated' && workspaces.length === 0 && (
+            <form className="sql-workspace-create" onSubmit={(event) => { void createWorkspace(event) }}>
+              <input
+                value={newWorkspaceName}
+                maxLength={120}
+                placeholder={t('pg.workspaceName')}
+                aria-label={t('pg.workspaceName')}
+                onChange={(event) => setNewWorkspaceName(event.target.value)}
+              />
+              <button type="submit" className="button button-secondary" disabled={!newWorkspaceName.trim() || running}>
+                <Plus size={14} /> {t('pg.createWorkspace')}
+              </button>
+            </form>
+          )}
+          {status === 'authenticated' && workspaces.length > 0 && (
+            <form className="sql-workspace-create" onSubmit={(event) => { void createWorkspace(event) }}>
+              <input
+                value={newWorkspaceName}
+                maxLength={120}
+                placeholder={t('pg.workspaceName')}
+                aria-label={t('pg.workspaceName')}
+                onChange={(event) => setNewWorkspaceName(event.target.value)}
+              />
+              <button type="submit" className="button button-quiet" disabled={!newWorkspaceName.trim() || running}>
+                <Plus size={14} /> {t('pg.createWorkspace')}
+              </button>
+            </form>
+          )}
           <SqlSourceBar
             sql={query}
-            signedInAs={account ? account.displayName : null}
+            signedInAs={user?.displayName ?? null}
             onQueryChange={onQueryChange}
             onToast={onToast}
             onOpenLibrary={onOpenLibrary}
@@ -410,35 +647,88 @@ function SqlPlayground({ dark, onToast, query, onQueryChange, onOpenLibrary }: {
             <div className="result-tabs">
               <button type="button" className={`result-tab ${tab === 'results' ? 'active' : ''}`} onClick={() => setTab('results')}>{t('pg.results')}</button>
               <button type="button" className={`result-tab ${tab === 'messages' ? 'active' : ''}`} onClick={() => setTab('messages')}>{t('pg.messages')}</button>
-              <span className="results-empty-label">{t('pg.noQuery')}</span>
+              <span className="results-empty-label">
+                {execution
+                  ? t('pg.resultSummary', { rows: execution.rowCount, ms: execution.durationMs })
+                  : executionError || (connectionError ? connectionError : t('pg.noQuery'))}
+              </span>
             </div>
-            <div className="result-empty">
-              <div className="result-empty-icon"><Play size={16} /></div>
-              <strong>{tab === 'results' ? t('pg.emptyTitle') : t('pg.emptyMsgTitle')}</strong>
-              <span>{t('pg.emptyHint')}</span>
-            </div>
+            {tab === 'results' && execution ? (
+              <div className="sql-result-content">
+                {execution.results.filter((item) => item.columns.length > 0).map((item, index) => (
+                  <div className="sql-result-table-wrap" key={`${index}-${item.columns.join('|')}`}>
+                    <table className="sql-result-table">
+                      <thead><tr>{item.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+                      <tbody>
+                        {item.rows.map((row, rowIndex) => (
+                          <tr key={rowIndex}>{item.columns.map((column) => <td key={column}>{row[column] === null ? 'NULL' : String(row[column] ?? '')}</td>)}</tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {item.truncated && <p className="sql-result-note">{t('pg.resultsTruncated')}</p>}
+                  </div>
+                ))}
+                {execution.results.every((item) => item.columns.length === 0) && (
+                  <div className="result-empty"><strong>{t('pg.statementComplete')}</strong><span>{t('pg.rowsWritten', { count: execution.results.reduce((total, item) => total + item.rowsWritten, 0) })}</span></div>
+                )}
+                {execution.truncated && <p className="sql-result-note">{t('pg.resultsTruncated')}</p>}
+                {executionError && <p className="sql-result-warning" role="status">{executionError}</p>}
+              </div>
+            ) : tab === 'messages' ? (
+              <div className="sql-messages">
+                {executionError && <p className="sql-result-error" role="alert">{executionError}</p>}
+                {connectionError && <p className="sql-result-error" role="alert">{connectionError}</p>}
+                {execution && <p>{t('pg.executionMessage', { statements: execution.statementCount, ms: execution.durationMs })}</p>}
+                <h3>{t('pg.history')}</h3>
+                {history.length === 0 ? <p>{t('pg.historyEmpty')}</p> : history.map((item) => (
+                  <button type="button" className="sql-history-item" key={item.id} onClick={() => { onQueryChange(item.sql); setTab('results') }}>
+                    <span className={`sql-history-status ${item.status}`}>{item.status === 'success' ? t('pg.success') : t('pg.failed')}</span>
+                    <code>{item.sql.slice(0, 100)}</code>
+                    <small>{new Date(item.executed_at * 1000).toLocaleString()} · {item.duration_ms} ms</small>
+                  </button>
+                ))}
+              </div>
+            ) : execution ? null : (
+              <div className="result-empty">
+                <div className="result-empty-icon"><Play size={16} /></div>
+                <strong>{connectionState === 'failed' ? t('pg.connectionFailed') : t('pg.emptyTitle')}</strong>
+                <span>{connectionError || executionError || t(connected ? 'pg.emptyHint' : 'pg.signInOrCreate')}</span>
+              </div>
+            )}
           </div>
         </section>
         <aside className="explorer-card surface-card">
           <div className="explorer-head">
             <div><h2>{t('pg.explorer')}</h2><span>{t('pg.explorerSub')}</span></div>
-            <button type="button" className="icon-button" aria-label={t('pg.searchSchema')}><Search size={16} /></button>
+            <button type="button" className="icon-button" aria-label={t('pg.searchSchema')} title={t('pg.searchSchema')}><Search size={16} /></button>
           </div>
-          <div className="explorer-db"><Database size={15} /><strong>{activeProject.name}</strong><ChevronDown size={14} /></div>
+          <div className="explorer-db"><Database size={15} /><strong>{selectedWorkspace?.name ?? t('pg.noWorkspace')}</strong><ChevronDown size={14} /></div>
           <div className="explorer-tree">
-            {getProjectModel(activeProject).tables.map((table) => (
-              <button
-                type="button"
-                key={table.id}
-                className="tree-item"
-                onClick={() => onQueryChange(`SELECT *\nFROM ${table.name}\nLIMIT 100;`)}
-                title={`SELECT * FROM ${table.name}`}
-              >
-                <ChevronDown size={13} /><Table2 size={14} /><span>{table.name}</span>
-              </button>
+            {tables.map((table) => (
+              <div key={table.name}>
+                <button
+                  type="button"
+                  className="tree-item"
+                  onClick={() => {
+                    onQueryChange(`SELECT *\nFROM "${table.name.replace(/"/g, '""')}"\nLIMIT 100;`)
+                    void toggleSchema(table.name)
+                  }}
+                  title={`SELECT * FROM ${table.name}`}
+                >
+                  <ChevronDown size={13} /><Table2 size={14} /><span>{table.name}</span>
+                </button>
+                {expandedTables.includes(table.name) && (
+                  <div className="sql-table-columns">
+                    {schemaErrors[table.name] && <span className="sql-schema-error">{schemaErrors[table.name]}</span>}
+                    {(schemas[table.name] ?? []).map((column) => (
+                      <span key={column.name}><code>{column.name}</code><small>{column.type || '—'}{column.pk ? ' · PK' : ''}</small></span>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
           </div>
-          <div className="explorer-hint"><Database size={16} /><span>{t('pg.explorerHint')}</span></div>
+          <div className="explorer-hint"><Database size={16} /><span>{connected ? t('pg.databaseSize', { used: Math.ceil(databaseSizeBytes / 1024), limit: Math.ceil(databaseLimitBytes / 1024) }) : t('pg.explorerHint')}</span></div>
         </aside>
       </div>
     </div>

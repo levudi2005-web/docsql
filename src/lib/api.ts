@@ -88,7 +88,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (!payload) throw new ApiError('api_unavailable', response.status, 'api_unavailable')
 
   if (!response.ok) {
-    const error = (payload.error ?? {}) as { code?: string; message?: string }
+    const error = typeof payload.error === 'string'
+      ? { code: payload.error, message: typeof payload.message === 'string' ? payload.message : payload.error }
+      : (payload.error ?? {}) as { code?: string; message?: string }
     throw new ApiError(
       error.code ?? 'internal_error',
       response.status,

@@ -1,23 +1,25 @@
 ﻿# USaD SQL Studio — Thiết kế Cơ sở dữ liệu (Cloudflare D1)
 
-Tài liệu bàn giao tầng dữ liệu: toàn bộ bảng, khoá, ràng buộc, chỉ mục, migration, seed,
-tích hợp backend và kết quả kiểm tra **thực tế** trên D1 cục bộ.
+Tài liệu tầng dữ liệu: D1 lưu dữ liệu hệ thống và metadata; SQL tùy ý của người dùng chỉ chạy
+trong SQLite Durable Object riêng cho từng workspace. Worker xác thực session/ownership trước
+khi gọi sandbox. Không có D1 database-per-user và không chạy SQL người dùng trên D1 hệ thống.
 
-- Công nghệ: **Cloudflare D1** (SQLite) + **Cloudflare Workers** + **Wrangler D1 migrations**.
+- Công nghệ: **Cloudflare D1** (SQLite) + **SQLite-backed Durable Objects** + Workers.
 - Không MySQL / MariaDB / PostgreSQL, không Docker, không database server ngoài Cloudflare.
 - Tên database trong `wrangler.jsonc`: `docsql-auth`, binding `DB`, thư mục `migrations/`.
+- SQL Playground chỉ cung cấp adapter **SQLite**; D1 giữ nguyên ID hiện có.
 
 ## 1. Trạng thái hiện tại (đo được, không phải ước lượng)
 
 | Hạng mục | Giá trị |
 | --- | --- |
-| Migration | **12 tệp** (`0001` → `0012`), áp dụng đúng thứ tự tên tệp |
-| Bảng | **54** bảng nghiệp vụ (+ `d1_migrations` do Wrangler tạo) |
-| Chỉ mục | **88** (gồm 7 chỉ mục bộ phận duy nhất) |
+| Migration | **13 tệp** (`0001` → `0013`), áp dụng đúng thứ tự tên tệp |
+| Bảng D1 | **57** bảng nghiệp vụ (+ `d1_migrations` do Wrangler tạo) |
+| Chỉ mục D1 | **91** (gồm các chỉ mục bộ phận duy nhất) |
 | Trigger | **3** (tạo dữ liệu kèm cho tài khoản, thiết lập dự án, log chỉ ghi thêm) |
 | Khoá ngoại | `PRAGMA foreign_key_check` → **rỗng** |
-| Bộ test | `npm test` → **88/88 pass** (11 ca cho tầng CSDL) |
-| Kiểm chứng D1 | `wrangler d1 migrations apply --local` → 12/12 ✅, trigger và FK hoạt động |
+| Bộ test | `npm test` → **94/94 pass** (gồm 11 ca schema và 6 ca SQL workspace) |
+| Kiểm chứng schema | Bộ test SQLite áp dụng đủ 13 migration; triển khai remote chưa chạy |
 
 ## 2. Nguyên tắc thiết kế
 
@@ -52,7 +54,8 @@ cùng chức năng, hệ thống **dùng lại** bảng đang chạy và chỉ b
 | `workspaces`, `workspace_members` | **mới** | mỗi tài khoản có 1 workspace cá nhân (trigger + `UNIQUE` bộ phận) |
 | `projects` | `projects` (đã có) + `workspace_id` | `projects.data` giữ nguyên JSON ERD |
 | `project_members/settings/versions/activity_logs` | **mới** | |
-| `sql_documents` … `sql_templates` | **mới** (nhóm 0006) | không trùng `projects`: đây là tài liệu/script SQL |
+| `sql_documents` … `sql_templates` | **mới** (nhóm 0006) | tài liệu/script SQL; không thực thi trực tiếp trên D1 |
+| `sql_workspaces`, `sql_saved_queries`, `sql_query_history` | **mới** (nhóm 0013) | metadata; database SQLite thực tế thuộc Durable Object |
 | `ai_providers`, `ai_models`, `ai_conversations`, `ai_messages` | đã có | |
 | `ai_global_settings` | `ai_settings` | công tắc + hạn mức toàn hệ thống |
 | `ai_usage_records` | `ai_usage_logs` | đã có `user_id`, `request_id`, token, latency, cost, error_code |
@@ -109,7 +112,7 @@ chưa có writer (chờ tính năng tương ứng — xem §12).
 | `project_versions` | Phiên bản ERD (`data` JSON) + số hiệu duy nhất trong dự án | ○ |
 | `project_activity_logs` | Nhật ký tạo/sửa/khoá/xoá dự án (giữ lại sau khi dự án bị xoá) | ● |
 
-### 4.3 Thư viện SQL (8)
+### 4.3 Tài liệu SQL hiện hữu (8)
 
 | Bảng | Chức năng | |
 | --- | --- | --- |
@@ -122,7 +125,19 @@ chưa có writer (chờ tính năng tương ứng — xem §12).
 | `sql_execution_results` | Kết quả từng câu lệnh (xem trước tối đa 4000 ký tự) | ○ |
 | `sql_templates` | Mẫu SQL dùng chung (`owner_id NULL` + `is_public = 1`) hoặc riêng | ○ |
 
-### 4.4 AI DeepSeek (11)
+### 4.4 Workspace thực thi SQL (3 bảng metadata)
+
+| Bảng | Chức năng |
+| --- | --- |
+| `sql_workspaces` | Ràng buộc workspace với `owner_id`, project SQLite và engine; không chứa database người dùng |
+| `sql_saved_queries` | Truy vấn đã lưu, giới hạn theo owner |
+| `sql_query_history` | Tối đa 100 kết quả metadata/lịch sử cho mỗi workspace; không lưu result rows |
+
+Database SQLite thật của workspace được lưu trong **một Durable Object có tên theo workspace ID**.
+Worker chỉ định tuyến vào object sau khi đọc user ID từ session server-side và kiểm tra owner/project.
+Dữ liệu hệ thống D1 không nằm trong object, và SQL của người dùng không được gửi vào D1.
+
+### 4.5 AI DeepSeek (11)
 
 | Bảng | Chức năng | |
 | --- | --- | --- |
@@ -138,7 +153,7 @@ chưa có writer (chờ tính năng tương ứng — xem §12).
 | `ai_message_attachments` | Tệp/ngữ cảnh đính kèm một tin nhắn (`file_id` → `library_files`) | ○ |
 | `ai_tool_calls` | Lời gọi công cụ của model (arguments là JSON đã lọc bí mật) | ○ |
 
-### 4.5 Kho tệp xuất & quản trị (13)
+### 4.6 Kho tệp xuất & quản trị (13)
 
 | Bảng | Chức năng | |
 | --- | --- | --- |
@@ -211,7 +226,7 @@ feature_flags, announcements, maintenance_events, daily_usage_statistics, ai_inf
 
 ## 6. Khoá chính
 
-- Bảng thực thể dùng khoá **TEXT** có tiền tố (`usr_`, `prj_`, `sqd_`, `aiv_`, `fil_`, `wsp_`, …),
+- Bảng thực thể dùng khoá **TEXT** có tiền tố (`usr_`, `prj_`, `sqd_`, `sqlw_`, `sqlq_`, `aiv_`, `fil_`, `wsp_`, …),
   thống nhất với mã nguồn hiện có.
 - Bảng log/số liệu dùng **`INTEGER PRIMARY KEY AUTOINCREMENT`**: `audit_logs`, `api_request_logs`,
   `system_metrics`, `project_activity_logs`, `ai_usage_logs`, `user_login_attempts`,
@@ -358,6 +373,7 @@ không cần thao tác tay.
 | `0010_triggers_constraints.sql` | Backfill dữ liệu cũ + 3 trigger + 2 UNIQUE bộ phận (owner) | — | — |
 | `0011_seed_defaults.sql` | Seed: 20 quyền, ma trận vai trò–quyền, 8 cấu hình, 5 cờ tính năng | — | — |
 | `0012_library_files_d1_content.sql` | Kho SQL lưu nội dung trong D1: thêm `library_files.content`, bỏ `storage_key`, nới CHECK `format`, dựng lại `ai_message_attachments` để giữ liên kết | dựng lại `library_files`, `ai_message_attachments` | bỏ `library_files.storage_key` |
+| `0013_sql_workspaces.sql` | Metadata workspace SQLite, truy vấn đã lưu và lịch sử có giới hạn; không chứa D1 credentials hoặc dữ liệu query result | 3 | — |
 
 **Thuộc tính an toàn**
 
@@ -429,8 +445,28 @@ Bootstrap xong nên `wrangler secret delete BOOTSTRAP_TOKEN`; hệ thống cũng
 nghiệp vụ”.
 
 **Bảo mật không đổi**: mọi API vẫn xác thực bằng phiên lưu trong D1 + CSRF + RBAC đọc lại mỗi
-yêu cầu; `user_id` lấy từ phiên, không tin dữ liệu client gửi; mọi câu SQL dùng prepared
-statement với tham số bind, không nối chuỗi dữ liệu người dùng.
+yêu cầu; `user_id` lấy từ phiên, không tin dữ liệu client gửi. Các truy vấn D1 của Worker dùng
+prepared statement; riêng endpoint execute chuyển nguyên SQL người dùng vào SQLite Durable Object
+đã xác thực và sở hữu độc lập, không bao giờ vào D1 hệ thống.
+
+### API workspace SQL
+
+| API | Hành vi |
+| --- | --- |
+| `GET/POST /api/sql/workspaces` | Liệt kê workspace của session / tạo sandbox SQLite mới |
+| `GET /api/sql/workspaces/:id/tables` | Liệt kê bảng và view thật trong sandbox |
+| `GET /api/sql/workspaces/:id/schema?table=...` | Cấu trúc cột cho bảng thuộc workspace |
+| `POST /api/sql/workspaces/:id/execute` | Thực thi SQL thật trong transaction sandbox |
+| `GET /api/sql/workspaces/:id/history` | Lịch sử gần nhất của chính workspace |
+| `GET/POST /api/sql/saved-queries`, `DELETE /api/sql/saved-queries/:id` | Kho truy vấn gắn owner session |
+| `GET/DELETE /api/admin/sql/workspaces` | Admin xem hoặc xoá sandbox theo RBAC hiện tại |
+
+Đầu vào tối đa 16 KiB và 20 statements; kết quả tối đa 100 dòng, 100 cột và 256 KiB; mỗi
+SQLite workspace bị giới hạn 1 MiB. `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, transaction control,
+trigger và virtual-table statements bị chặn. Có ngân sách thực thi ứng dụng 1 giây, được kiểm tra
+giữa statements và khi duyệt cursor kết quả. Một bước SQLite đồng bộ riêng lẻ không thể bị Worker
+ngắt giữa lúc chạy; Cloudflare runtime CPU limit là giới hạn cứng còn lại và có thể kết thúc request
+trước khi API trả thông báo timeout SQL riêng.
 
 ## 14. Triển khai Cloudflare D1 (từng bước)
 
@@ -461,6 +497,10 @@ npm run bootstrap:admin
 npm run deploy
 ```
 
+- `wrangler.jsonc` khai báo `SQL_WORKSPACE_DB` và migration `new_sqlite_classes` cho lớp
+  `SqlWorkspaceDatabase`. Migration Durable Object được áp dụng bởi `wrangler deploy`; nó không tạo
+  D1 database mới, không đổi ID D1 hiện tại và không cần migration remote riêng. Mỗi object SQLite
+  chỉ được khởi tạo khi workspace được gọi lần đầu.
 - **R2**: đã bỏ hoàn toàn — không cần `wrangler r2 bucket create`; Kho SQL lưu cả metadata
   lẫn nội dung văn bản trong D1 (`library_files.content`, tối đa 512 KB mỗi tệp).
 - **Cron**: `triggers.crons` trong `wrangler.jsonc` gọi `scheduled()` — không cần cấu hình thêm.
@@ -469,27 +509,23 @@ npm run deploy
 - **An toàn dữ liệu**: luôn chạy `--local` trước, xem `d1 migrations list`, và không bao giờ
   chạy migration đã sửa lên DB đã áp dụng (D1 băm theo tên tệp).
 
-## 15. Kết quả kiểm tra (chạy thật, ngày 01/01/2027)
+## 15. Kết quả kiểm tra
 
 | Kiểm tra | Lệnh | Kết quả |
 | --- | --- | --- |
-| Cú pháp & thứ tự migration (SQLite thật) | `node --test` (bộ test tự áp cả 12 tệp) | ✅ 12/12 tệp áp dụng sạch |
-| Migration trên **D1 thật** (workerd) | `wrangler d1 migrations apply docsql-auth --local` | ✅ 12/12 `applied` (chạy lại: `✅ No migrations to apply!`); 55 bảng (54 bảng ứng dụng + `d1_migrations`), 88 chỉ mục tường minh, 3 trigger |
-| Migration 0012 trên dữ liệu cũ | test `DB 11` (áp 0001…0011, chèn tệp R2 cũ + tệp đính kèm, rồi áp 0012) | ✅ dòng cũ còn nguyên (`content` NULL), `file_id` của tệp đính kèm không bị `ON DELETE SET NULL` quét |
-| `PRAGMA foreign_key_check` | trên SQLite và trên D1 cục bộ | ✅ rỗng (0 vi phạm) |
-| Cột của `library_files` | `PRAGMA table_info(library_files)` trên D1 cục bộ sau `0012` | ✅ có `content` (TEXT, cho phép NULL), **không** còn `storage_key` |
-| R2 đã bỏ hẳn | `npm run verify:deploy` (thử thêm tạm `r2_buckets` rồi bỏ) | ✅ có `r2_buckets` là chặn; hiện chỉ còn chặn vì `database_id` là UUID mẫu |
-| Lint | `npm run lint` (`oxlint`) | ✅ 0 lỗi, 14 cảnh báo React có sẵn từ trước (không thuộc kho SQL) |
-| Khoá chính | test `DB 1` quét `PRAGMA table_info` 54 bảng | ✅ mọi bảng có PK |
-| Trigger tạo dữ liệu kèm | chèn 1 `users` rồi đếm (SQLite **và** D1) | ✅ profile = prefs = ai_settings = workspace = owner = 1 |
-| TypeScript | `tsc -p tsconfig.worker/app/test.json --noEmit` | ✅ 0 lỗi cả ba cấu hình |
-| Bộ test toàn repo | `npm test` | ✅ **88/88 pass**, 0 fail |
+| Migrations & ràng buộc | `npm test` — harness áp tất cả 13 migrations bằng `node:sqlite` | ✅ Hoàn tất; `PRAGMA foreign_key_check` không có vi phạm |
+| SQL workspace APIs | 6 test tích hợp với SQLite test adapter | ✅ execute/schema/tables, quyền sở hữu, persistence, quota, timeout budget, rollback, Admin và dọn dữ liệu |
+| Bộ test toàn repo | `npm test` | ✅ **94/94 pass**, 0 fail |
+| Build & TypeScript | `npm run build` (`tsc -b && vite build`) | ✅ Thành công; Vite còn cảnh báo chunk lớn và directive module |
+| Lint | `npm run lint` (`oxlint`) | ✅ Exit 0; 17 cảnh báo React (bao gồm cảnh báo setState trong effect) |
+| Wrangler bindings | `npx wrangler deploy --dry-run` | ✅ Bundle thành công; thấy `SQL_WORKSPACE_DB (SqlWorkspaceDatabase)` và `DB (docsql-auth)`; không thấy R2 |
+| Cloudflare thật | Không chạy deploy/migration remote trong thay đổi này | Chưa xác minh Durable Object trên Cloudflare hoặc áp migration `0013` lên D1 thật |
 
-**11 ca kiểm thử mới** (`tests/database-schema.test.ts`):
+**11 ca kiểm thử schema** (`tests/database-schema.test.ts`):
 
 | Ca | Nội dung |
 | --- | --- |
-| DB 1 | 54 bảng + 22 chỉ mục bắt buộc tồn tại, mọi bảng có khoá chính |
+| DB 1 | Các bảng/chỉ mục bắt buộc trong migrations hiện tại tồn tại, mọi bảng có khoá chính |
 | DB 2 | `foreign_key_check` rỗng; `sql_documents→users CASCADE`, `→projects SET NULL`; `project_activity_logs SET NULL`; `ai_conversations CASCADE`; `admin_role_permissions→roles` |
 | DB 3 | Tài khoản mới có hồ sơ, tuỳ chọn, thiết lập AI, workspace cá nhân + owner; chặn workspace cá nhân thứ hai |
 | DB 4 | CHECK trạng thái, UNIQUE username, FK chặn tài liệu mồ côi, UNIQUE bộ phận tên thư mục, CHECK định dạng ngày, trigger `project_settings`, CHECK JSON, đúng 1 owner/dự án |
@@ -501,11 +537,25 @@ npm run deploy
 | DB 10 | `rollupDailyStatistics` tính đúng users/projects/ai tokens/cost, idempotent, từ chối ngày sai; `captureSystemMetrics` ghi 7 chỉ số; `worker.scheduled` ghi `daily_usage_statistics` |
 | DB 11 | Áp 0001…0011, chèn tệp Kho SQL thời R2 (`storage_key`, PNG) + tệp đính kèm trỏ tới nó, rồi áp 0012: dòng cũ còn nguyên metadata (`content` NULL), `storage_key` bị bỏ, `file_id` tệp đính kèm giữ nguyên (`SET NULL` không quét), `foreign_key_check` rỗng, CHECK nhận `md` và từ chối `exe` |
 
+**6 ca kiểm thử SQL workspace** (`tests/sql-workspaces.test.ts`):
+
+| Ca | Nội dung |
+| --- | --- |
+| SQL 1 | Chạy DDL/DML/SELECT, lấy schema thật, lưu history/query; chứng minh dữ liệu sandbox riêng và còn sau phiên đăng nhập mới |
+| SQL 2 | Chặn workspace thứ 11 trên mỗi user mà không để lại project dở dang |
+| SQL 3 | Chặn anonymous/control statements, trả lỗi cú pháp, cắt kết quả đúng giới hạn và rollback khi hết ngân sách 1 giây |
+| SQL 4 | Tách nhiều statements theo ranh giới quote/comment và rollback batch lỗi |
+| SQL 5 | Xoá project dọn dữ liệu SQLite Durable Object trước khi bỏ metadata |
+| SQL 6 | Admin có quyền liệt kê/xoá; user thường không truy cập API quản trị |
+
+Các test SQL gọi Worker thật nhưng mô phỏng SQLite Durable Object bằng adapter `node:sqlite`;
+chúng không thay thế kiểm thử trên Cloudflare runtime hoặc xác minh database từ Dashboard.
+
 ## 16. Giới hạn đã biết & việc tiếp theo
 
 | Hạng mục | Tình trạng | Ghi chú |
 | --- | --- | --- |
-| API thư viện SQL (`/api/sql/*`) | **Chưa mở** (schema đã sẵn sàng) | Nhóm bảng 0006 chờ tính năng SQL được duyệt; hiện studio vẫn local-first |
+| API workspace SQL (`/api/sql/*`) | **Đã triển khai** | SQLite Durable Object riêng cho workspace; D1 giữ metadata/history/query đã lưu. Xem §13 |
 | Chia sẻ workspace / dự án | **Chưa mở** | `workspace_members`, `project_members`, `project_versions` đã có ràng buộc, chưa có route |
 | Đặt lại mật khẩu bằng token / xác minh email | **Chưa dùng** | Chưa có dịch vụ gửi mail; luồng hiện tại dùng mã khôi phục một lần |
 | Thông báo, thông báo chung, bảo trì | **Chưa có UI/API** | Bảng + ràng buộc đã sẵn sàng |

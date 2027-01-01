@@ -6,6 +6,7 @@ import {
   LibraryBig,
   LockKeyhole,
   LogIn,
+  LogOut,
   Monitor,
   Moon,
   Settings,
@@ -15,7 +16,7 @@ import { useI18n } from '../i18n'
 import { accents, themeModes, type Accent, type ThemeMode } from '../theme'
 import { readableInkForGradient } from '../lib/contrast'
 import { initialsOf } from '../lib/library/crypto'
-import { useCurrentAccount } from '../lib/library/store'
+import { useUserAuth } from '../auth/UserAuth'
 
 const modeIcons = { light: Sun, dark: Moon, system: Monitor } as const
 
@@ -46,10 +47,12 @@ export function AccountMenu({
   onOpenHelp,
 }: AccountMenuProps) {
   const { t } = useI18n()
-  const account = useCurrentAccount()
+  const { status, user, logout } = useUserAuth()
+  const signedIn = status === 'authenticated' && Boolean(user)
+  const displayName = signedIn ? user!.displayName : t('db.connSignedOut')
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
-  const initials = initialsOf(account ? account.displayName : t('nav.userName'))
+  const initials = initialsOf(displayName)
 
   useEffect(() => {
     if (!open) return
@@ -80,10 +83,10 @@ export function AccountMenu({
         aria-haspopup="true"
         aria-expanded={open}
         aria-label={t('nav.account')}
-        title={account ? account.displayName : t('top.signIn')}
+        title={signedIn ? displayName : t('top.signIn')}
         onClick={() => setOpen((current) => !current)}
       >
-        {account ? <span className="account-avatar">{initials}</span> : <LogIn size={15} strokeWidth={1.8} />}
+        {signedIn ? <span className="account-avatar">{initials}</span> : <LogIn size={15} strokeWidth={1.8} />}
         <ChevronDown size={12} className="account-chevron" />
       </button>
 
@@ -92,8 +95,8 @@ export function AccountMenu({
           <div className="account-head">
             <span className="account-headavatar">{initials}</span>
             <span className="account-headcopy">
-              <strong>{account ? account.displayName : t('db.connSignedOut')}</strong>
-              <small>{account ? `@${account.username}` : t('lib.headerLocked')}</small>
+              <strong>{signedIn ? displayName : t('db.connSignedOut')}</strong>
+              <small>{signedIn ? user!.email : status === 'unavailable' ? t('lib.serverUnavailable') : t('lib.signInRequired')}</small>
             </span>
           </div>
 
@@ -101,7 +104,7 @@ export function AccountMenu({
             <button type="button" className="account-row" onClick={run(onOpenLibrary)}>
               <LibraryBig size={15} strokeWidth={1.8} />
               <span>{t('lib.headerButton')}</span>
-              {!account && <LockKeyhole size={12} className="account-rowlock" />}
+              {!signedIn && <LockKeyhole size={12} className="account-rowlock" />}
             </button>
             <button type="button" className="account-row" onClick={run(onOpenSettings)}>
               <Settings size={15} strokeWidth={1.8} />
@@ -159,10 +162,15 @@ export function AccountMenu({
             </div>
           </div>
 
-          {!account && (
+          {!signedIn ? (
             <button type="button" className="button button-primary account-signin" onClick={run(onOpenAuth)}>
               <LogIn size={15} strokeWidth={1.8} />
               <span>{t('top.signIn')}</span>
+            </button>
+          ) : (
+            <button type="button" className="button button-quiet account-signin" onClick={run(() => { void logout() })}>
+              <LogOut size={15} strokeWidth={1.8} />
+              <span>{t('lib.signOut')}</span>
             </button>
           )}
         </div>

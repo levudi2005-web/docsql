@@ -157,7 +157,7 @@ hay log. Thiếu `AI_KEY_ENCRYPTION_KEY` thì API từ chối lưu key (fail clo
 | --- | --- | --- |
 | Chi phí AI | Chỉ **ước tính nội bộ** | Chưa đối chiếu hoá đơn nhà cung cấp; model chưa khai giá thì để trống |
 | `max_retries` | Đã lưu và áp dụng cho chính sách, nhưng gateway hiện chỉ **gọi lại sau fallback** | Vòng thử lại trong cùng provider chưa bật để tránh nhân chi phí |
-| Kho dự án của studio | Vẫn **local-first** (`localStorage`) | Bảng `projects` trong D1 chỉ chứa dự án tạo qua `/api/projects` (trang `/projects` của tài khoản). Khoá dự án có hiệu lực với bản ghi D1 này |
+| Thiết kế dự án của studio | Vẫn **local-first** (`localStorage`) | Bảng `projects` trong D1 chứa bản ghi tạo qua `/api/projects`; SQL workspace có sandbox SQLite riêng và kiểm tra quyền sở hữu ở Worker. Khoá dự án D1 không đồng nghĩa SQL được chạy trên D1 |
 | Dự án bị khoá trong studio | Không áp dụng | Studio đọc/ghi kho cục bộ, không đi qua `/api/projects/:id` |
 | Gửi/nhận email | Chưa có | Không có dịch vụ mail; khôi phục mật khẩu dùng mã khôi phục |
 | Kết nối provider thật | Cần API key thật của bạn | Nút "Kiểm tra" gọi thật tới provider; thiếu mạng hoặc key sai sẽ báo lỗi cụ thể |

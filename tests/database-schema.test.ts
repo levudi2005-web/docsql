@@ -34,6 +34,7 @@ const EXPECTED_TABLES = [
   // SQL Studio (0006)
   'sql_folders', 'sql_documents', 'sql_document_versions', 'sql_tags',
   'sql_document_tags', 'sql_execution_history', 'sql_execution_results', 'sql_templates',
+  'sql_workspaces', 'sql_saved_queries', 'sql_query_history',
   // AI (0002, 0003, 0007)
   'ai_settings', 'ai_providers', 'ai_models', 'ai_credentials', 'ai_usage_logs', 'ai_inflight',
   'ai_conversations', 'ai_messages', 'ai_user_settings', 'ai_message_attachments', 'ai_tool_calls',
@@ -54,6 +55,7 @@ const EXPECTED_INDEXES = [
   'idx_projects_owner', 'idx_projects_workspace',
   'idx_sql_documents_owner', 'idx_sql_documents_project', 'idx_sql_documents_folder',
   'idx_sql_folders_owner', 'idx_sql_doc_versions_document',
+  'idx_sql_workspaces_owner', 'idx_sql_saved_queries_owner', 'idx_sql_query_history_workspace',
   'idx_ai_conversations_user', 'idx_ai_messages_conversation',
   'idx_ai_usage_user', 'idx_ai_usage_created',
   'idx_audit_created', 'idx_audit_level', 'idx_audit_request',
@@ -453,11 +455,12 @@ test('DB 11. Migration 0012 giữ nguyên tệp Kho SQL cũ và liên kết tệ
   const here = dirname(fileURLToPath(import.meta.url))
   const directory = join(here, '..', 'migrations')
   const files = readdirSync(directory).filter((name) => name.endsWith('.sql')).sort()
-  const last = files[files.length - 1]
-  assert.equal(last, '0012_library_files_d1_content.sql', 'migration mới nhất phải là 0012')
+  const migration = '0012_library_files_d1_content.sql'
+  const migrationIndex = files.indexOf(migration)
+  assert.notEqual(migrationIndex, -1, 'phải có migration 0012')
 
   // Dựng lại đúng trạng thái trước 0012 (0001…0011) rồi đưa vào dữ liệu thời R2.
-  for (const file of files.slice(0, -1)) await db.exec(readFileSync(join(directory, file), 'utf8'))
+  for (const file of files.slice(0, migrationIndex)) await db.exec(readFileSync(join(directory, file), 'utf8'))
   await db.exec(
     'INSERT INTO users (id, email, email_normalized, display_name, password_hash, status, created_at, updated_at) '
     + "VALUES ('usr_old', 'old@example.com', 'old@example.com', 'Old', 'x', 'active', 1, 1);"
@@ -474,7 +477,7 @@ test('DB 11. Migration 0012 giữ nguyên tệp Kho SQL cũ và liên kết tệ
   ).bind(message).run()
 
   // Áp dụng 0012 đúng như `wrangler d1 migrations apply` (bảng được dựng lại).
-  await db.exec(readFileSync(join(directory, last), 'utf8'))
+  await db.exec(readFileSync(join(directory, migration), 'utf8'))
 
   const columns = await db.prepare('PRAGMA table_info(library_files)').all<{ name: string }>()
   const columnNames = columns.results.map((column) => column.name)

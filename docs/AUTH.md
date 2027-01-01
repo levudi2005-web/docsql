@@ -220,7 +220,7 @@ npx wrangler secret delete BOOTSTRAP_TOKEN
 | `/admin/login` | công khai (trang riêng cho quản trị) |
 | `/dashboard`, `/projects`, `/editor` | cần phiên **User** (guard ở UI; API kiểm tra lại) |
 | `/admin`, `/admin/users`, `/admin/projects`, `/admin/ai`, `/admin/dbms`, `/admin/storage`, `/admin/logs`, `/admin/settings` | cần phiên **Admin** + quyền tương ứng |
-| Mọi đường dẫn khác | studio SQL hiện có (giữ nguyên hành vi) |
+| Mọi đường dẫn khác | Studio có thể mở công khai; thực thi SQL cần phiên User và SQLite workspace |
 
 | API | Quyền |
 | --- | --- |
@@ -235,6 +235,23 @@ npx wrangler secret delete BOOTSTRAP_TOKEN
 | `/api/admin/projects*`, `/api/admin/ai`, `/api/admin/dbms`, `/api/admin/storage` | quyền tương ứng |
 | `/api/admin/audit-logs` | `audit.read` |
 | `/api/admin/security*`, `/api/admin/secret-key/*`, `/api/admin/sessions*` | `security.manage` / `secretKey.manage` / `sessions.revoke` + step-up |
+| `/api/sql/*` | phiên User + `studio.use`; workspace/project phải thuộc user trong session |
+| `/api/admin/sql/workspaces` | phiên Admin + `projects.readAll` / `projects.manage` |
+
+### SQL workspace
+
+- D1 (`DB`) chỉ giữ metadata quyền sở hữu, truy vấn đã lưu và tối đa 100 mục lịch sử/workspace.
+  SQL tùy ý chạy trong SQLite-backed Durable Object riêng cho từng workspace; không gửi SQL người
+  dùng tới bảng hệ thống D1 và không tuyên bố mỗi user có D1 riêng.
+- `POST /api/sql/workspaces` tạo metadata/project SQLite. Mỗi API execute/schema/tables/history đều
+  xác thực session ở Worker và truy vấn owner ID từ session; `userId`/`role` trong request không được
+  dùng để quyết định quyền. User khác nhận 404 thay vì biết workspace tồn tại.
+- DB sandbox tối đa 1 MiB, SQL tối đa 16 KiB, tối đa 20 câu lệnh/request, tối đa 100 dòng và 256 KiB
+  kết quả. DDL/DML được thực thi trong transaction; `PRAGMA`, attach, vacuum, transaction-control,
+  trigger và virtual-table statements bị chặn.
+- Chỉ hỗ trợ SQLite. `MAX_EXECUTION` được kiểm tra giữa các câu lệnh; một câu SQLite đồng bộ riêng lẻ
+  không thể bị Worker hủy giữa chừng. Giới hạn CPU của Cloudflare vẫn là chặn cứng của runtime nhưng
+  có thể kết thúc request trước khi API trả thông báo timeout SQL riêng.
 
 ## 10. Kiểm thử
 
@@ -268,9 +285,9 @@ nguyên thuỷ mật mã và luật RBAC (`crypto.test.ts`).
 
 - Chạy song song: `npx wrangler dev` (cổng 8787, cần `.dev.vars`) và `npm run dev` (Vite 5173, proxy `/api`).
   Nếu chỉ chạy `npm run dev`, các trang đăng nhập sẽ báo “API chưa chạy…”.
-- Studio tại `/` vẫn hoạt động không cần đăng nhập như trước — hệ thống xác thực mới là lớp bổ sung.
-- Phiên bản cục bộ của “kho SQL” (localStorage, `src/lib/library/*`) vẫn giữ nguyên; nó độc lập với
-  tài khoản trên Worker. Khi triển khai thật, nên chuyển kho SQL sang API để dùng chung session.
+- Có thể mở Studio tại `/` mà chưa đăng nhập; truy vấn SQL và Kho của tôi yêu cầu session User.
+- Kho truy vấn hiện tại dùng `/api/sql/saved-queries` và D1, gắn với session Worker. Các tiện ích
+  tài khoản cục bộ cũ trong `src/lib/library/store.ts` không được dùng làm danh tính hoặc quyền API.
 - `audit_logs.metadata` được lọc bởi `redactMetadata()`: mọi khoá tên chứa
   `secret|password|token|hash|pepper|recovery|credential` bị loại bỏ.
 
