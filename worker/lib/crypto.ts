@@ -9,10 +9,41 @@ export const PASSWORD_ALGORITHM = 'pbkdf2_sha256'
 export const DEFAULT_PBKDF2_ITERATIONS = 210_000
 const MAX_PBKDF2_ITERATIONS = 1_000_000
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(buffer).set(bytes)
+  return buffer
+}
+
+function logCryptoFailure(operation: string, error: unknown): void {
+  const details = error instanceof Error
+    ? {
+        errorType: error.name,
+        message: 'Web Crypto API operation failed',
+        stack: error.stack?.split('\n').slice(1).join('\n').slice(0, 3000),
+      }
+    : { errorType: 'NonError', message: 'A non-Error value was thrown' }
+  console.error('[docsql-crypto] Web Crypto operation failed', { operation, ...details })
+}
+
+async function subtleOperation<T>(operation: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    logCryptoFailure(operation, error)
+    throw error
+  }
+}
+
 /** Sinh số ngẫu nhiên mật mã (CSPRNG) — không bao giờ dùng Math.random(). */
 export function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length)
-  crypto.getRandomValues(bytes)
+  try {
+    crypto.getRandomValues(bytes)
+  } catch (error) {
+    logCryptoFailure('crypto.getRandomValues', error)
+    throw error
+  }
   return bytes
 }
 
@@ -87,29 +118,40 @@ export function timingSafeEqual(left: string, right: string): boolean {
 }
 
 export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value))
+  const digest = await subtleOperation('crypto.subtle.digest(SHA-256)', () =>
+    crypto.subtle.digest('SHA-256', toArrayBuffer(encoder.encode(value))))
   return bytesToHex(new Uint8Array(digest))
 }
 
 export async function hmacSha256Hex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message))
+  const key = await subtleOperation('crypto.subtle.importKey(HMAC/SHA-256)', () =>
+    crypto.subtle.importKey(
+      'raw',
+      toArrayBuffer(encoder.encode(secret)),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    ))
+  const signature = await subtleOperation('crypto.subtle.sign(HMAC/SHA-256)', () =>
+    crypto.subtle.sign('HMAC', key, toArrayBuffer(encoder.encode(message))))
   return bytesToHex(new Uint8Array(signature))
 }
 
 async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits'])
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: salt as never, iterations, hash: 'SHA-256' },
-    key,
-    256,
-  )
+  const key = await subtleOperation('crypto.subtle.importKey(PBKDF2)', () =>
+    crypto.subtle.importKey(
+      'raw',
+      toArrayBuffer(encoder.encode(password)),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    ))
+  const bits = await subtleOperation('crypto.subtle.deriveBits(PBKDF2/SHA-256)', () =>
+    crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: toArrayBuffer(salt), iterations, hash: 'SHA-256' },
+      key,
+      256,
+    ))
   return bytesToBase64(new Uint8Array(bits))
 }
 

@@ -28,6 +28,24 @@ import {
 
 const ADMIN_GENERIC_ERROR = { message: 'admin_credentials_incorrect' }
 
+function logBootstrapFailure(stage: string, error: unknown, sensitiveValues: string[]): void {
+  const redact = (value: string): string => {
+    let safe = value
+    for (const secret of sensitiveValues) {
+      if (secret) safe = safe.split(secret).join('[REDACTED]')
+    }
+    return safe.slice(0, 4000)
+  }
+  const details = error instanceof Error
+    ? {
+        errorType: error.name,
+        message: redact(error.message),
+        stack: error.stack ? redact(error.stack) : undefined,
+      }
+    : { errorType: 'NonError', message: 'A non-Error value was thrown' }
+  console.error('[docsql-bootstrap] stage failed', { stage, ...details })
+}
+
 /**
  * POST /api/admin-auth/login — luồng bắt buộc:
  *   1. Administrator Email + Password
@@ -247,51 +265,74 @@ export async function handleAdminBootstrap(ctx: RouteContext): Promise<Response>
   }
   if (!isValidAdminSecretKeyFormat(secretKey)) return errorResponse('bad_request', { message: 'invalid_secret_key' })
 
-  const settings = await loadSecuritySettings(ctx.env)
-  const recoveryCode = generateRecoveryCode()
-  const userId = `usr_${generateToken(12)}`
-  const preparedCredential = await prepareCredential(ctx.env, {
-    secret: secretKey,
-    label: 'bootstrap',
-    createdBy: userId,
-  })
-  let user
+  const sensitiveValues = [expected, provided, password, secretKey, ctx.env.ADMIN_KEY_PEPPER ?? '']
+  let recoveryCode = ''
+  let stage = 'load_security_settings'
   try {
-    user = await createBootstrapAdmin(ctx.env, {
-      id: userId,
-      email,
-      displayName,
-      passwordHash: await hashPassword(password, settings.passwordIterations),
-      recoveryCodeHash: await sha256Hex(recoveryCode.trim().toUpperCase()),
-      credentialInsert: preparedCredential.insert,
+    const settings = await loadSecuritySettings(ctx.env)
+    stage = 'generate_recovery_code'
+    recoveryCode = generateRecoveryCode()
+    sensitiveValues.push(recoveryCode)
+    stage = 'generate_user_id'
+    const userId = `usr_${generateToken(12)}`
+    stage = 'prepare_admin_credential'
+    const preparedCredential = await prepareCredential(ctx.env, {
+      secret: secretKey,
+      label: 'bootstrap',
+      createdBy: userId,
     })
+    stage = 'hash_password_pbkdf2_sha256'
+    const passwordHash = await hashPassword(password, settings.passwordIterations)
+    stage = 'hash_recovery_code_sha256'
+    const recoveryCodeHash = await sha256Hex(recoveryCode.trim().toUpperCase())
+    stage = 'persist_user_role_credential_transaction'
+    let user
+    try {
+      user = await createBootstrapAdmin(ctx.env, {
+        id: userId,
+        email,
+        displayName,
+        passwordHash,
+        recoveryCodeHash,
+        credentialInsert: preparedCredential.insert,
+      })
+    } catch (batchError) {
+      // Preserve the original transaction error if the concurrency recheck also fails.
+      try {
+        if ((await countAdmins(ctx.env)) > 0) return errorResponse('bootstrap_completed')
+      } catch (recheckError) {
+        logBootstrapFailure('recheck_concurrent_bootstrap', recheckError, sensitiveValues)
+      }
+      throw batchError
+    }
+    const credential = preparedCredential.credential
+
+    stage = 'write_audit_event'
+    await auditEvent(ctx, {
+      actorType: 'system',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: 'SUPER_ADMIN',
+      category: 'security',
+      action: 'admin.bootstrap.completed',
+      severity: 'critical',
+      ip: ctx.ip,
+      userAgent: ctx.request.headers.get('user-agent'),
+      targetType: 'user',
+      targetId: user.id,
+      metadata: { credentialFingerprint: credential.key_fingerprint },
+    })
+
+    stage = 'build_success_response'
+    // Secret Key KHÔNG bao giờ được trả lại trong phản hồi.
+    return jsonResponse({
+      ok: true,
+      admin: { id: user.id, email: user.email, role: 'SUPER_ADMIN' },
+      credential: { id: credential.id, fingerprint: credential.key_fingerprint, createdAt: credential.created_at },
+      recoveryCode,
+    }, { status: 201 })
   } catch (error) {
-    // The active-credential unique index arbitrates concurrent bootstrap batches.
-    if ((await countAdmins(ctx.env)) > 0) return errorResponse('bootstrap_completed')
+    logBootstrapFailure(stage, error, sensitiveValues)
     throw error
   }
-  const credential = preparedCredential.credential
-
-  await auditEvent(ctx, {
-    actorType: 'system',
-    actorId: user.id,
-    actorEmail: user.email,
-    actorRole: 'SUPER_ADMIN',
-    category: 'security',
-    action: 'admin.bootstrap.completed',
-    severity: 'critical',
-    ip: ctx.ip,
-    userAgent: ctx.request.headers.get('user-agent'),
-    targetType: 'user',
-    targetId: user.id,
-    metadata: { credentialFingerprint: credential.key_fingerprint },
-  })
-
-  // Secret Key KHÔNG bao giờ được trả lại trong phản hồi.
-  return jsonResponse({
-    ok: true,
-    admin: { id: user.id, email: user.email, role: 'SUPER_ADMIN' },
-    credential: { id: credential.id, fingerprint: credential.key_fingerprint, createdAt: credential.created_at },
-    recoveryCode,
-  }, { status: 201 })
 }

@@ -5,6 +5,7 @@ import {
   generateRecoveryCode,
   generateToken,
   hashPassword,
+  hmacSha256Hex,
   isValidAdminSecretKeyFormat,
   normalizeAdminSecretKey,
   sha256Hex,
@@ -15,6 +16,38 @@ import { can, canAssignRoles, canManageUser, permissionsFor, primaryRole } from 
 
 test('sha256 khớp vector chuẩn', async () => {
   assert.equal(await sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+})
+
+test('HMAC-SHA-256 khớp vector chuẩn', async () => {
+  assert.equal(
+    await hmacSha256Hex('key', 'The quick brown fox jumps over the lazy dog'),
+    'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8',
+  )
+})
+
+test('lỗi Web Crypto được ghi theo API cụ thể và ném lại nguyên lỗi', async () => {
+  const failure = new Error('test crypto failure')
+  failure.name = 'NotSupportedError'
+  const logs: unknown[][] = []
+  const originalError = console.error
+  const digestDescriptor = Object.getOwnPropertyDescriptor(crypto.subtle, 'digest')
+
+  Object.defineProperty(crypto.subtle, 'digest', {
+    configurable: true,
+    value: () => Promise.reject(failure),
+  })
+  console.error = (...args: Parameters<typeof console.error>) => logs.push(args)
+
+  try {
+    await assert.rejects(sha256Hex('private-input'), (error: unknown) => error === failure)
+    assert.equal(logs.length, 1)
+    assert.equal((logs[0][1] as { operation: string }).operation, 'crypto.subtle.digest(SHA-256)')
+    assert.equal(JSON.stringify(logs).includes('private-input'), false)
+  } finally {
+    console.error = originalError
+    if (digestDescriptor) Object.defineProperty(crypto.subtle, 'digest', digestDescriptor)
+    else Reflect.deleteProperty(crypto.subtle, 'digest')
+  }
 })
 
 test('mật khẩu được băm PBKDF2-SHA256 với muối riêng cho từng lần', async () => {

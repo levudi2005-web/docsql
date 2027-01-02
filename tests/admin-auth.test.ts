@@ -131,6 +131,8 @@ test('2g. Lỗi khi ghi credential rollback cả user và role bootstrap', async
 
   const { response } = await bootstrapSuperAdmin(env)
   assert.equal(response.status, 500)
+  assert.equal(response.body.error.code, 'internal_error')
+  assert.equal(JSON.stringify(response.body).includes('stack'), false)
 
   const users = await env.DB.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>()
   const adminRoles = await env.DB.prepare(
