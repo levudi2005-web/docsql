@@ -2,6 +2,14 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "docsql",
   "compatibility_date": "2025-01-01",
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  },
   // SQL Studio = Cloudflare Worker (API xác thực + RBAC) + Static Assets (SPA React).
   // Deploy with: npm run deploy   (requires `npx wrangler login` once)
   "main": "worker/index.ts",
