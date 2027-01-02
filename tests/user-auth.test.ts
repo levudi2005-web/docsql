@@ -32,6 +32,35 @@ test('1. User đăng ký rồi đăng nhập thành công, nhận phiên riêng'
   assert.deepEqual(me.body.user.permissions, ['studio.use', 'projects.own'])
 })
 
+test('đăng ký, đăng nhập và đặt lại mật khẩu xử lý hash PBKDF2 210000 vòng', async () => {
+  const { env } = createSuite({ PBKDF2_ITERATIONS: '210000' })
+  const { response, recoveryCode } = await registerUser(env, 'pbkdf2-210k@example.com')
+  assert.equal(response.status, 201)
+
+  const stored = await env.DB.prepare('SELECT password_hash FROM users WHERE email_normalized = ?')
+    .bind('pbkdf2-210k@example.com').first<{ password_hash: string }>()
+  assert.match(stored?.password_hash ?? '', /^pbkdf2_sha256\$210000\$/)
+
+  const login = await new TestClient(env).post('/api/auth/login', {
+    email: 'pbkdf2-210k@example.com',
+    password: USER_PASSWORD,
+  })
+  assert.equal(login.status, 200)
+
+  const reset = await new TestClient(env).post('/api/auth/forgot-password', {
+    email: 'pbkdf2-210k@example.com',
+    recoveryCode,
+    newPassword: 'ChangedPassword123',
+  })
+  assert.equal(reset.status, 200)
+
+  const relogin = await new TestClient(env).post('/api/auth/login', {
+    email: 'pbkdf2-210k@example.com',
+    password: 'ChangedPassword123',
+  })
+  assert.equal(relogin.status, 200)
+})
+
 test('1b. Sai mật khẩu User bị từ chối bằng lỗi chung', async () => {
   const { env } = createSuite()
   await registerUser(env, 'bob@example.com')

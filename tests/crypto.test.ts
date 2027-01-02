@@ -71,6 +71,25 @@ test('mật khẩu được băm PBKDF2-SHA256 với muối riêng cho từng l�
   assert.equal(await verifyPassword('CorrectHorse123', 'pbkdf2_sha256$99999999$x$y'), false)
 })
 
+test('hash PBKDF2 cũ 210000 vòng vẫn xác minh được và hash mới giữ nguyên format', async () => {
+  const legacyHash = 'pbkdf2_sha256$210000$BwcHBwcHBwcHBwcHBwcHBw==$FO07+wyfc5EbFcO4DP0HZJW1cl6EYEPEmJSy2eqjUD4='
+  assert.equal(await verifyPassword('workerd-dummy-password', legacyHash), true)
+  assert.equal(await verifyPassword('incorrect-dummy-password', legacyHash), false)
+
+  const currentHash = await hashPassword('workerd-dummy-password', 210_000)
+  assert.match(currentHash, /^pbkdf2_sha256\$210000\$[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=$/)
+  assert.equal(await verifyPassword('workerd-dummy-password', currentHash), true)
+})
+
+test('hash mật khẩu từ chối iteration hoặc tham số lưu trữ không hợp lệ', async () => {
+  await assert.rejects(hashPassword('dummy-password', 9_999), RangeError)
+  await assert.rejects(hashPassword('dummy-password', 1_000_001), RangeError)
+  assert.equal(await verifyPassword('dummy-password', 'pbkdf2_sha256$1000001$BwcHBwcHBwcHBwcHBwcHBw==$FO07+wyfc5EbFcO4DP0HZJW1cl6EYEPEmJSy2eqjUD4='), false)
+  assert.equal(await verifyPassword('dummy-password', 'pbkdf2_sha256$0210000$BwcHBwcHBwcHBwcHBwcHBw==$FO07+wyfc5EbFcO4DP0HZJW1cl6EYEPEmJSy2eqjUD4='), false)
+  assert.equal(await verifyPassword('dummy-password', 'pbkdf2_sha256$210000$not-base64$FO07+wyfc5EbFcO4DP0HZJW1cl6EYEPEmJSy2eqjUD4='), false)
+  assert.equal(await verifyPassword('dummy-password', 'pbkdf2_sha256$210000$BwcHBwcHBwcHBwcHBwcHBw==$not-base64'), false)
+})
+
 test('so sánh chuỗi theo thời gian hằng', () => {
   assert.equal(timingSafeEqual('secret', 'secret'), true)
   assert.equal(timingSafeEqual('secret', 'secreT'), false)

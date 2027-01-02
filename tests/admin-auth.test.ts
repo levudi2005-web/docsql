@@ -40,6 +40,19 @@ test('2. Admin đăng nhập thành công khi đủ 3 thông tin (email, mật k
   assert.equal(overview.body.stats.usersTotal, 1)
 })
 
+test('bootstrap và Admin login xác minh PBKDF2 210000 vòng', async () => {
+  const { env } = createSuite({ PBKDF2_ITERATIONS: '210000' })
+  const boot = await bootstrapSuperAdmin(env)
+  assert.equal(boot.response.status, 201)
+
+  const stored = await env.DB.prepare('SELECT password_hash FROM users WHERE email_normalized = ?')
+    .bind(ADMIN_EMAIL).first<{ password_hash: string }>()
+  assert.match(stored?.password_hash ?? '', /^pbkdf2_sha256\$210000\$/)
+
+  const { response } = await loginAdmin(env, ADMIN_SECRET)
+  assert.equal(response.status, 200)
+})
+
 test('2b. Admin Session dùng cookie riêng, không cấp cookie User', async () => {
   const { env } = createSuite()
   await bootstrapSuperAdmin(env)

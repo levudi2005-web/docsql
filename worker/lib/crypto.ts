@@ -1,13 +1,15 @@
-/**
- * Nguyên thuỷ mật mã cho Worker. Chỉ dùng Web Crypto (có sẵn trong Cloudflare
- * Workers và Node 20+), không phụ thuộc thư viện ngoài.
- */
+import { pbkdf2 as derivePbkdf2 } from 'node:crypto'
+
+/** Các nguyên thuỷ mật mã của Worker; PBKDF2 dùng node:crypto qua nodejs_compat. */
 
 const encoder = new TextEncoder()
 
 export const PASSWORD_ALGORITHM = 'pbkdf2_sha256'
 export const DEFAULT_PBKDF2_ITERATIONS = 210_000
+const MIN_NEW_PASSWORD_ITERATIONS = 10_000
 const MAX_PBKDF2_ITERATIONS = 1_000_000
+const PASSWORD_SALT_BYTES = 16
+const PASSWORD_HASH_BYTES = 32
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength)
@@ -23,7 +25,7 @@ function logCryptoFailure(operation: string, error: unknown): void {
         errorStack: error.stack,
       }
     : { errorName: 'NonError', errorMessage: 'A non-Error value was thrown', errorStack: undefined }
-  console.error('[docsql-crypto] Web Crypto operation failed', { operation, ...details })
+  console.error('[docsql-crypto] Crypto operation failed', { operation, ...details })
 }
 
 async function subtleOperation<T>(operation: string, run: () => Promise<T>): Promise<T> {
@@ -138,26 +140,48 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
 }
 
 async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<string> {
-  const key = await subtleOperation('crypto.subtle.importKey(PBKDF2)', () =>
-    crypto.subtle.importKey(
-      'raw',
-      toArrayBuffer(encoder.encode(password)),
-      'PBKDF2',
-      false,
-      ['deriveBits'],
-    ))
-  const bits = await subtleOperation('crypto.subtle.deriveBits(PBKDF2/SHA-256)', () =>
-    crypto.subtle.deriveBits(
-      { name: 'PBKDF2', salt: toArrayBuffer(salt), iterations, hash: 'SHA-256' },
-      key,
-      256,
-    ))
-  return bytesToBase64(new Uint8Array(bits))
+  if (!Number.isSafeInteger(iterations) || iterations < 1 || iterations > MAX_PBKDF2_ITERATIONS) {
+    throw new RangeError('Invalid PBKDF2 iteration count')
+  }
+  if (salt.byteLength !== PASSWORD_SALT_BYTES) {
+    throw new RangeError('Invalid PBKDF2 salt length')
+  }
+
+  const derived = await new Promise<Uint8Array>((resolve, reject) => {
+    try {
+      derivePbkdf2(
+        encoder.encode(password),
+        salt,
+        iterations,
+        PASSWORD_HASH_BYTES,
+        'sha256',
+        (error, digest) => {
+          if (error) {
+            logCryptoFailure('node:crypto.pbkdf2(SHA-256)', error)
+            reject(error)
+          } else {
+            resolve(new Uint8Array(digest))
+          }
+        },
+      )
+    } catch (error) {
+      logCryptoFailure('node:crypto.pbkdf2(SHA-256)', error)
+      reject(error)
+    }
+  })
+  return bytesToBase64(derived)
 }
 
 /** Băm mật khẩu: `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`. */
 export async function hashPassword(password: string, iterations = DEFAULT_PBKDF2_ITERATIONS): Promise<string> {
-  const salt = randomBytes(16)
+  if (
+    !Number.isSafeInteger(iterations)
+    || iterations < MIN_NEW_PASSWORD_ITERATIONS
+    || iterations > MAX_PBKDF2_ITERATIONS
+  ) {
+    throw new RangeError('Invalid password hashing iteration count')
+  }
+  const salt = randomBytes(PASSWORD_SALT_BYTES)
   const hash = await pbkdf2(password, salt, iterations)
   return `${PASSWORD_ALGORITHM}$${iterations}$${bytesToBase64(salt)}$${hash}`
 }
@@ -166,8 +190,21 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const parts = stored.split('$')
   if (parts.length !== 4 || parts[0] !== PASSWORD_ALGORITHM) return false
   const iterations = Number(parts[1])
-  if (!Number.isInteger(iterations) || iterations < 1 || iterations > MAX_PBKDF2_ITERATIONS) return false
-  const actual = await pbkdf2(password, base64ToBytes(parts[2]), iterations)
+  if (
+    !Number.isSafeInteger(iterations)
+    || iterations < 1
+    || iterations > MAX_PBKDF2_ITERATIONS
+    || String(iterations) !== parts[1]
+  ) return false
+  const salt = base64ToBytes(parts[2])
+  const expected = base64ToBytes(parts[3])
+  if (
+    salt.byteLength !== PASSWORD_SALT_BYTES
+    || bytesToBase64(salt) !== parts[2]
+    || expected.byteLength !== PASSWORD_HASH_BYTES
+    || bytesToBase64(expected) !== parts[3]
+  ) return false
+  const actual = await pbkdf2(password, salt, iterations)
   return timingSafeEqual(actual, parts[3])
 }
 
