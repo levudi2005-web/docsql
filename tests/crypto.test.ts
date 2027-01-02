@@ -28,6 +28,7 @@ test('HMAC-SHA-256 khớp vector chuẩn', async () => {
 test('lỗi Web Crypto được ghi theo API cụ thể và ném lại nguyên lỗi', async () => {
   const failure = new Error('test crypto failure')
   failure.name = 'NotSupportedError'
+  failure.stack = 'NotSupportedError: test crypto failure\n    at syntheticCryptoOperation (worker/lib/crypto.ts:123:5)'
   const logs: unknown[][] = []
   const originalError = console.error
   const digestDescriptor = Object.getOwnPropertyDescriptor(crypto.subtle, 'digest')
@@ -41,7 +42,13 @@ test('lỗi Web Crypto được ghi theo API cụ thể và ném lại nguyên l
   try {
     await assert.rejects(sha256Hex('private-input'), (error: unknown) => error === failure)
     assert.equal(logs.length, 1)
-    assert.equal((logs[0][1] as { operation: string }).operation, 'crypto.subtle.digest(SHA-256)')
+    assert.deepEqual(logs[0][1], {
+      operation: 'crypto.subtle.digest(SHA-256)',
+      errorName: 'NotSupportedError',
+      errorMessage: 'test crypto failure',
+      errorStack: failure.stack,
+    })
+    assert.match((logs[0][1] as { errorStack: string }).errorStack, /^NotSupportedError: test crypto failure/)
     assert.equal(JSON.stringify(logs).includes('private-input'), false)
   } finally {
     console.error = originalError

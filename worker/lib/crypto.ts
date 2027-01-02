@@ -18,11 +18,11 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 function logCryptoFailure(operation: string, error: unknown): void {
   const details = error instanceof Error
     ? {
-        errorType: error.name,
-        message: 'Web Crypto API operation failed',
-        stack: error.stack?.split('\n').slice(1).join('\n').slice(0, 3000),
+        errorName: error.name,
+        errorMessage: error.message,
+        errorStack: error.stack,
       }
-    : { errorType: 'NonError', message: 'A non-Error value was thrown' }
+    : { errorName: 'NonError', errorMessage: 'A non-Error value was thrown', errorStack: undefined }
   console.error('[docsql-crypto] Web Crypto operation failed', { operation, ...details })
 }
 
